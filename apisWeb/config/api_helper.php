@@ -4,6 +4,11 @@ declare(strict_types=1);
 require_once __DIR__ . '/conexion.php';
 
 /**
+ * Roles autorizados para acceder a los módulos privados del sistema web.
+ */
+const ROLES_PERSONAL_AUTORIZADO = ['administrador', 'medico', 'asistente'];
+
+/**
  * Configura encabezados estándar JSON, CORS y no-cache para las APIs web.
  */
 function inicializarApiWeb(array $metodosPermitidos = ['GET']): void
@@ -112,11 +117,16 @@ function obtenerTokenSesion(array $entrada): ?string
 }
 
 /**
- * Valida el contexto del usuario (token, id_sesion, correo_acceso, id_usuario o id_empleado)
- * usando las cuentas reales de la BD (ver Credenciales_Prueba_MedicDate.md).
+ * Verifica de manera procedimental la identidad del usuario, su estado activo,
+ * que pertenezca exclusivamente al personal autorizado (administrador, medico o asistente)
+ * y que cuente con el rol y permiso requerido para la operación solicitada.
  */
-function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $entrada): array
-{
+function validarUsuarioPorRol(
+    mysqli $conexion,
+    array $rolesPermitidos,
+    array $entrada,
+    ?string $codigoPermisoRequerido = null
+): array {
     $token = obtenerTokenSesion($entrada);
     $idSesion = enteroPositivo($entrada['id_sesion'] ?? null);
     $correoParam = isset($entrada['correo_acceso'])
@@ -127,9 +137,11 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
 
     $idUsuario = null;
 
+    // 1. Validar sesión por token
     if ($token !== null) {
         $hash = hash('sha256', $token);
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT id_usuario
              FROM sesion_usuario
              WHERE (token_hash = ? OR token_hash = ?)
@@ -137,10 +149,11 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
                AND fecha_expiracion > NOW()
              LIMIT 1"
         );
-        $stmt->bind_param('ss', $hash, $token);
-        $stmt->execute();
-        $fila = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'ss', $hash, $token);
+        mysqli_stmt_execute($stmt);
+        $resultado = mysqli_stmt_get_result($stmt);
+        $fila = mysqli_fetch_assoc($resultado);
+        mysqli_stmt_close($stmt);
 
         if (!$fila) {
             responderJson(401, [
@@ -151,7 +164,8 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
         }
         $idUsuario = (int) $fila['id_usuario'];
     } elseif ($idSesion !== null) {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT id_usuario
              FROM sesion_usuario
              WHERE id_sesion = ?
@@ -159,10 +173,11 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
                AND fecha_expiracion > NOW()
              LIMIT 1"
         );
-        $stmt->bind_param('i', $idSesion);
-        $stmt->execute();
-        $fila = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'i', $idSesion);
+        mysqli_stmt_execute($stmt);
+        $resultado = mysqli_stmt_get_result($stmt);
+        $fila = mysqli_fetch_assoc($resultado);
+        mysqli_stmt_close($stmt);
 
         if (!$fila) {
             responderJson(401, [
@@ -173,13 +188,15 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
         }
         $idUsuario = (int) $fila['id_usuario'];
     } elseif ($correoParam !== '') {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT id_usuario FROM usuario WHERE LOWER(correo_acceso) = LOWER(?) LIMIT 1"
         );
-        $stmt->bind_param('s', $correoParam);
-        $stmt->execute();
-        $fila = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 's', $correoParam);
+        mysqli_stmt_execute($stmt);
+        $resultado = mysqli_stmt_get_result($stmt);
+        $fila = mysqli_fetch_assoc($resultado);
+        mysqli_stmt_close($stmt);
 
         if ($fila) {
             $idUsuario = (int) $fila['id_usuario'];
@@ -191,17 +208,19 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
     }
 
     if ($idUsuario === null && $idEmpleadoParam !== null && in_array('medico', $rolesPermitidos, true)) {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT u.id_usuario
              FROM empleado e
              INNER JOIN usuario u ON u.id_persona = e.id_persona
              WHERE e.id_empleado = ?
              LIMIT 1"
         );
-        $stmt->bind_param('i', $idEmpleadoParam);
-        $stmt->execute();
-        $fila = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'i', $idEmpleadoParam);
+        mysqli_stmt_execute($stmt);
+        $resultado = mysqli_stmt_get_result($stmt);
+        $fila = mysqli_fetch_assoc($resultado);
+        mysqli_stmt_close($stmt);
 
         if ($fila) {
             $idUsuario = (int) $fila['id_usuario'];
@@ -212,11 +231,13 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
         responderJson(401, [
             'exito' => false,
             'codigo' => 'AUTENTICACION_REQUERIDA',
-            'mensaje' => 'Se requiere identificar la sesión o el usuario autenticado.'
+            'mensaje' => 'Se requiere iniciar sesión con una cuenta autorizada para realizar esta acción.'
         ]);
     }
 
-    $stmt = $conexion->prepare(
+    // 2. Consultar datos del usuario y estado de su cuenta
+    $stmt = mysqli_prepare(
+        $conexion,
         "SELECT
             u.id_usuario,
             u.id_persona,
@@ -231,10 +252,11 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
          WHERE u.id_usuario = ?
          LIMIT 1"
     );
-    $stmt->bind_param('i', $idUsuario);
-    $stmt->execute();
-    $usuario = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
+    mysqli_stmt_execute($stmt);
+    $resultado = mysqli_stmt_get_result($stmt);
+    $usuario = mysqli_fetch_assoc($resultado);
+    mysqli_stmt_close($stmt);
 
     if (!$usuario) {
         responderJson(401, [
@@ -245,6 +267,16 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
     }
 
     if ($usuario['estado_usuario'] !== 'activa') {
+        registrarAuditoria(
+            $conexion,
+            $idUsuario,
+            'seguridad',
+            'acceso_cuenta_inactiva',
+            'usuario',
+            (string) $idUsuario,
+            'rechazado',
+            'Intento de acceso con cuenta en estado: ' . $usuario['estado_usuario']
+        );
         responderJson(403, [
             'exito' => false,
             'codigo' => 'CUENTA_INACTIVA',
@@ -252,37 +284,121 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
         ]);
     }
 
-    $stmt = $conexion->prepare(
-        "SELECT r.nombre
+    // 3. Consultar roles asignados al usuario
+    $stmt = mysqli_prepare(
+        $conexion,
+        "SELECT LOWER(TRIM(r.nombre)) AS nombre_rol
          FROM usuario_rol ur
          INNER JOIN rol r ON r.id_rol = ur.id_rol
          WHERE ur.id_usuario = ?"
     );
-    $stmt->bind_param('i', $idUsuario);
-    $stmt->execute();
-    $resRoles = $stmt->get_result();
-    $roles = [];
-    while ($filaRol = $resRoles->fetch_assoc()) {
-        $roles[] = $filaRol['nombre'];
-    }
-    $stmt->close();
+    mysqli_stmt_bind_param($stmt, 'i', $idUsuario);
+    mysqli_stmt_execute($stmt);
+    $resRoles = mysqli_stmt_get_result($stmt);
 
-    $tienePermiso = count(array_intersect($roles, $rolesPermitidos)) > 0;
-    if (!$tienePermiso) {
+    $roles = [];
+    while ($filaRol = mysqli_fetch_assoc($resRoles)) {
+        $roles[] = (string) $filaRol['nombre_rol'];
+    }
+    mysqli_stmt_close($stmt);
+
+    // 4. Bloquear cualquier usuario que NO tenga rol de administrador, medico o asistente (ej. pacientes)
+    $rolesPersonal = array_intersect($roles, ROLES_PERSONAL_AUTORIZADO);
+    if (count($rolesPersonal) === 0) {
+        registrarAuditoria(
+            $conexion,
+            $idUsuario,
+            'seguridad',
+            'acceso_no_autorizado_personal',
+            'usuario',
+            (string) $idUsuario,
+            'rechazado',
+            'Usuario sin rol de personal autorizado intentó acceder a un módulo privado.'
+        );
         responderJson(403, [
             'exito' => false,
-            'codigo' => 'ACCESO_DENEGADO',
-            'mensaje' => 'No tienes permisos para acceder a este recurso.'
+            'codigo' => 'ROL_NO_AUTORIZADO',
+            'mensaje' => 'Acceso restringido: solo el personal con rol de administrador, médico o asistente puede consultar o modificar información privada.'
         ]);
     }
 
-    $idEmpleado = $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null;
+    // 5. Verificar que posea el rol específico permitido para este endpoint
+    $rolesRequeridosNormalizados = array_map('strtolower', $rolesPermitidos);
+    $tieneRolEndpoint = count(array_intersect($roles, $rolesRequeridosNormalizados)) > 0;
+    if (!$tieneRolEndpoint) {
+        registrarAuditoria(
+            $conexion,
+            $idUsuario,
+            'seguridad',
+            'permiso_rol_denegado',
+            'usuario',
+            (string) $idUsuario,
+            'rechazado',
+            'Se requería rol [' . implode(', ', $rolesRequeridosNormalizados) . '] y el usuario posee [' . implode(', ', $roles) . '].'
+        );
+        responderJson(403, [
+            'exito' => false,
+            'codigo' => 'ACCESO_DENEGADO',
+            'mensaje' => 'No tienes los permisos necesarios (' . implode(' / ', $rolesRequeridosNormalizados) . ') para realizar esta operación.'
+        ]);
+    }
 
-    if ($rolesPermitidos === ['medico'] && $idEmpleado === null) {
+    // 6. Consultar permisos granulares asignados en rol_permiso / permiso
+    $stmtPerm = mysqli_prepare(
+        $conexion,
+        "SELECT DISTINCT LOWER(TRIM(p.codigo)) AS codigo
+         FROM usuario_rol ur
+         INNER JOIN rol_permiso rp ON rp.id_rol = ur.id_rol
+         INNER JOIN permiso p ON p.id_permiso = rp.id_permiso
+         WHERE ur.id_usuario = ?"
+    );
+    mysqli_stmt_bind_param($stmtPerm, 'i', $idUsuario);
+    mysqli_stmt_execute($stmtPerm);
+    $resPerm = mysqli_stmt_get_result($stmtPerm);
+
+    $permisos = [];
+    while ($filaPerm = mysqli_fetch_assoc($resPerm)) {
+        $permisos[] = (string) $filaPerm['codigo'];
+    }
+    mysqli_stmt_close($stmtPerm);
+
+    // Si se solicita un permiso granular y el catálogo de permisos está poblado para el rol, validarlo
+    if ($codigoPermisoRequerido !== null && count($permisos) > 0 && !in_array('administrador', $roles, true)) {
+        $codigoBuscado = strtolower(trim($codigoPermisoRequerido));
+        if (!in_array($codigoBuscado, $permisos, true)) {
+            registrarAuditoria(
+                $conexion,
+                $idUsuario,
+                'seguridad',
+                'permiso_granular_denegado',
+                'permiso',
+                $codigoBuscado,
+                'rechazado',
+                'El usuario no cuenta con el permiso requerido: ' . $codigoBuscado
+            );
+            responderJson(403, [
+                'exito' => false,
+                'codigo' => 'PERMISO_INSUFICIENTE',
+                'mensaje' => 'Tu perfil no cuenta con el permiso necesario para ejecutar esta acción.'
+            ]);
+        }
+    }
+
+    // 7. Validar estado del empleado si está vinculado a empleado/doctor/asistente
+    $idEmpleado = $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null;
+    if ($idEmpleado !== null && isset($usuario['estado_empleado']) && $usuario['estado_empleado'] !== 'activo') {
+        responderJson(403, [
+            'exito' => false,
+            'codigo' => 'EMPLEADO_INACTIVO',
+            'mensaje' => 'Tu perfil de empleado se encuentra inactivo.'
+        ]);
+    }
+
+    if ($rolesRequeridosNormalizados === ['medico'] && $idEmpleado === null) {
         responderJson(403, [
             'exito' => false,
             'codigo' => 'MEDICO_NO_VINCULADO',
-            'mensaje' => 'La cuenta no está vinculada a un perfil médico.'
+            'mensaje' => 'La cuenta no está vinculada a un perfil médico activo.'
         ]);
     }
 
@@ -292,7 +408,8 @@ function validarUsuarioPorRol(mysqli $conexion, array $rolesPermitidos, array $e
         'id_empleado' => $idEmpleado,
         'nombre_completo' => trim((string) $usuario['nombre_completo']),
         'correo' => (string) $usuario['correo_acceso'],
-        'roles' => $roles
+        'roles' => $roles,
+        'permisos' => $permisos
     ];
 }
 
@@ -331,6 +448,9 @@ function nombreDiaCorto(int $diaSemana): string
     return $dias[$diaSemana] ?? '';
 }
 
+/**
+ * Registra de forma procedimental un evento en la tabla auditoria.
+ */
 function registrarAuditoria(
     mysqli $conexion,
     ?int $idUsuario,
@@ -342,13 +462,14 @@ function registrarAuditoria(
     ?string $observacion = null
 ): void {
     try {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "INSERT INTO auditoria (id_usuario, modulo, accion, entidad, id_registro, resultado, observacion)
              VALUES (?, ?, ?, ?, ?, ?, ?)"
         );
-        $stmt->bind_param('issssss', $idUsuario, $modulo, $accion, $entidad, $idRegistro, $resultado, $observacion);
-        $stmt->execute();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'issssss', $idUsuario, $modulo, $accion, $entidad, $idRegistro, $resultado, $observacion);
+        mysqli_stmt_execute($stmt);
+        mysqli_stmt_close($stmt);
     } catch (Throwable $e) {
         error_log('Error al registrar auditoría: ' . $e->getMessage());
     }

@@ -5,12 +5,7 @@ declare(strict_types=1);
  * API: Guardar notas internas y marcar cita como atendida (Médico)
  * Ruta: apisWeb/priv_doc/notas_cita.php
  * Método: POST
- * Reglas:
- *  - Solo el médico dueño de la cita puede editar notas o marcarla como atendida.
- *  - No se pueden editar notas de citas canceladas.
- *  - Solo se puede marcar como atendida ('completada') desde la fecha de la cita (DATE(inicio) <= CURDATE())
- *    y cuando su estado actual sea 'pendiente', 'confirmada' o 'en_progreso'.
- *  - Toda actualización se registra en historial_cita y auditoria dentro de una transacción.
+ * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -21,12 +16,13 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada);
+    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada, 'atender_cita_medico');
     $idEmpleado = (int) $contexto['id_empleado'];
     $idUsuario = (int) $contexto['id_usuario'];
 
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
     if ($idCita === null) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'ID_CITA_REQUERIDO',
@@ -46,10 +42,11 @@ try {
         $marcarAtendida = true;
     }
 
-    $conexion->begin_transaction();
+    mysqli_begin_transaction($conexion);
 
     // Bloquear fila de la cita para actualización atómica
-    $stmt = $conexion->prepare(
+    $stmt = mysqli_prepare(
+        $conexion,
         "SELECT
             id_cita,
             id_empleado,
@@ -61,13 +58,15 @@ try {
          WHERE id_cita = ?
          FOR UPDATE"
     );
-    $stmt->bind_param('i', $idCita);
-    $stmt->execute();
-    $cita = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+    mysqli_stmt_bind_param($stmt, 'i', $idCita);
+    mysqli_stmt_execute($stmt);
+    $resCita = mysqli_stmt_get_result($stmt);
+    $cita = mysqli_fetch_assoc($resCita);
+    mysqli_stmt_close($stmt);
 
     if (!$cita) {
-        $conexion->rollback();
+        mysqli_rollback($conexion);
+        cerrarBD($conexion);
         responderJson(404, [
             'exito' => false,
             'codigo' => 'CITA_NO_ENCONTRADA',
@@ -76,7 +75,18 @@ try {
     }
 
     if ((int) $cita['id_empleado'] !== $idEmpleado) {
-        $conexion->rollback();
+        mysqli_rollback($conexion);
+        registrarAuditoria(
+            $conexion,
+            $idUsuario,
+            'mi_agenda',
+            'modificar_cita_ajena',
+            'cita',
+            (string) $idCita,
+            'rechazado',
+            'Intento de modificar cita asignada a otro médico.'
+        );
+        cerrarBD($conexion);
         responderJson(403, [
             'exito' => false,
             'codigo' => 'CITA_OTRO_MEDICO',
@@ -87,7 +97,8 @@ try {
     $estadoAnterior = (string) $cita['estado'];
 
     if ($estadoAnterior === 'cancelada') {
-        $conexion->rollback();
+        mysqli_rollback($conexion);
+        cerrarBD($conexion);
         responderJson(409, [
             'exito' => false,
             'codigo' => 'CITA_CANCELADA',
@@ -101,7 +112,8 @@ try {
 
     if ($marcarAtendida) {
         if (!in_array($estadoAnterior, ['pendiente', 'confirmada', 'en_progreso'], true)) {
-            $conexion->rollback();
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
             responderJson(409, [
                 'exito' => false,
                 'codigo' => 'ESTADO_NO_ATENDIBLE',
@@ -110,7 +122,8 @@ try {
         }
 
         if ((int) $cita['es_fecha_atendible'] !== 1) {
-            $conexion->rollback();
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
             responderJson(422, [
                 'exito' => false,
                 'codigo' => 'FECHA_FUTURA',
@@ -126,27 +139,29 @@ try {
     }
 
     // 1. Actualizar cita
-    $stmtUpd = $conexion->prepare(
+    $stmtUpd = mysqli_prepare(
+        $conexion,
         "UPDATE cita
          SET notas_internas = ?, estado = ?
          WHERE id_cita = ? AND id_empleado = ?"
     );
     $notasDb = $notas !== '' ? $notas : null;
-    $stmtUpd->bind_param('ssii', $notasDb, $estadoNuevo, $idCita, $idEmpleado);
-    $stmtUpd->execute();
-    $stmtUpd->close();
+    mysqli_stmt_bind_param($stmtUpd, 'ssii', $notasDb, $estadoNuevo, $idCita, $idEmpleado);
+    mysqli_stmt_execute($stmtUpd);
+    mysqli_stmt_close($stmtUpd);
 
     // 2. Insertar registro en historial_cita
-    $stmtHist = $conexion->prepare(
+    $stmtHist = mysqli_prepare(
+        $conexion,
         "INSERT INTO historial_cita (id_cita, id_usuario, estado_anterior, estado_nuevo, accion, observacion)
          VALUES (?, ?, ?, ?, ?, ?)"
     );
-    $stmtHist->bind_param('iissss', $idCita, $idUsuario, $estadoAnterior, $estadoNuevo, $accionHistorial, $observacionHistorial);
-    $stmtHist->execute();
-    $idHistorial = (int) $conexion->insert_id;
-    $stmtHist->close();
+    mysqli_stmt_bind_param($stmtHist, 'iissss', $idCita, $idUsuario, $estadoAnterior, $estadoNuevo, $accionHistorial, $observacionHistorial);
+    mysqli_stmt_execute($stmtHist);
+    $idHistorial = (int) mysqli_insert_id($conexion);
+    mysqli_stmt_close($stmtHist);
 
-    $conexion->commit();
+    mysqli_commit($conexion);
 
     // 3. Registrar en auditoría
     registrarAuditoria(
@@ -159,6 +174,8 @@ try {
         'correcto',
         $observacionHistorial
     );
+
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,
@@ -183,7 +200,8 @@ try {
 } catch (Throwable $e) {
     if (isset($conexion) && $conexion instanceof mysqli) {
         try {
-            $conexion->rollback();
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
         } catch (Throwable $ignored) {
         }
     }

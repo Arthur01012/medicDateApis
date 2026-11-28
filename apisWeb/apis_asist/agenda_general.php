@@ -5,11 +5,7 @@ declare(strict_types=1);
  * API: Agenda general del asistente (SOLO LECTURA)
  * Ruta: apisWeb/apis_asist/agenda_general.php
  * Método: GET
- * Reglas:
- *  - Muestra citas de todos los médicos.
- *  - Permite filtrar por día (fecha), médico (id_medico / id_empleado), estado y lapso.
- *  - En el detalle de cita NO se exponen notas_internas del médico.
- *  - Solo lectura: rechaza POST/PUT/PATCH/DELETE.
+ * Conexión: Procedimental (mysqli_*) con verificación de permisos (asistente / administrador).
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -20,8 +16,8 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    // Validar perfil asistente (o administrador en consulta)
-    $contexto = validarUsuarioPorRol($conexion, ['asistente', 'administrador'], $entrada);
+    // Validar estrictamente que el usuario tenga rol asistente o administrador
+    $contexto = validarUsuarioPorRol($conexion, ['asistente', 'administrador'], $entrada, 'ver_agenda_general');
 
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
 
@@ -29,7 +25,8 @@ try {
     // MODO DETALLE DE CITA (SIN NOTAS INTERNAS DEL MÉDICO)
     // =========================================================================
     if ($idCita !== null) {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT
                 c.id_cita,
                 DATE(c.inicio) AS fecha,
@@ -73,10 +70,12 @@ try {
              WHERE c.id_cita = ?
              LIMIT 1"
         );
-        $stmt->bind_param('i', $idCita);
-        $stmt->execute();
-        $cita = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'i', $idCita);
+        mysqli_stmt_execute($stmt);
+        $resCita = mysqli_stmt_get_result($stmt);
+        $cita = mysqli_fetch_assoc($resCita);
+        mysqli_stmt_close($stmt);
+        cerrarBD($conexion);
 
         if (!$cita) {
             responderJson(404, [
@@ -86,7 +85,6 @@ try {
             ]);
         }
 
-        // Importante: nunca se incluye notas_internas ni notas_medicas/alergias privadas en vista asistente
         responderJson(200, [
             'exito' => true,
             'solo_lectura' => true,
@@ -136,6 +134,7 @@ try {
         : null;
 
     if ($fechaFiltro !== null && !esFechaValida($fechaFiltro)) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'FECHA_INVALIDA',
@@ -145,6 +144,7 @@ try {
 
     $estadosValidos = ['pendiente', 'confirmada', 'en_progreso', 'completada', 'cancelada', 'inasistencia', 'programada', 'atendida'];
     if ($estadoFiltro !== null && !in_array($estadoFiltro, $estadosValidos, true)) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'ESTADO_INVALIDO',
@@ -179,8 +179,6 @@ try {
             $condiciones[] = "c.estado IN ('pendiente', 'confirmada', 'en_progreso')";
         } elseif ($estadoFiltro === 'atendida') {
             $condiciones[] = "c.estado = 'completada'";
-        } elseif ($estadoFiltro === 'cancelada') {
-            $condiciones[] = "c.estado IN ('cancelada', 'inasistencia')";
         } else {
             $condiciones[] = 'c.estado = ?';
             $tipos .= 's';
@@ -220,15 +218,15 @@ try {
                  WHERE " . implode(' AND ', $condiciones) . "
                  ORDER BY c.inicio ASC";
 
-    $stmt = $conexion->prepare($sqlCitas);
+    $stmt = mysqli_prepare($conexion, $sqlCitas);
     if ($tipos !== '') {
-        $stmt->bind_param($tipos, ...$parametros);
+        mysqli_stmt_bind_param($stmt, $tipos, ...$parametros);
     }
-    $stmt->execute();
-    $resCitas = $stmt->get_result();
+    mysqli_stmt_execute($stmt);
+    $resCitas = mysqli_stmt_get_result($stmt);
 
     $citas = [];
-    while ($fila = $resCitas->fetch_assoc()) {
+    while ($fila = mysqli_fetch_assoc($resCitas)) {
         $citas[] = [
             'id_cita' => (int) $fila['id_cita'],
             'fecha' => $fila['fecha'],
@@ -246,20 +244,22 @@ try {
             'consultorio' => $fila['consultorio'] ?? 'Por asignar'
         ];
     }
-    $stmt->close();
+    mysqli_stmt_close($stmt);
 
     // Resumen general para tarjetas superiores
-    $resResumen = $conexion->query(
+    $resResumen = mysqli_query(
+        $conexion,
         "SELECT
             (SELECT COUNT(*) FROM cita WHERE DATE(inicio) = CURDATE() AND estado <> 'cancelada') AS citas_hoy,
             (SELECT COUNT(*) FROM cita WHERE estado IN ('pendiente', 'confirmada', 'en_progreso')) AS programadas,
             (SELECT COUNT(*) FROM paciente WHERE estado = 'activo') AS total_pacientes,
             (SELECT COUNT(*) FROM doctor d INNER JOIN empleado em ON em.id_empleado = d.id_empleado WHERE em.estado = 'activo') AS total_medicos"
     );
-    $resumenFila = $resResumen->fetch_assoc() ?: [];
+    $resumenFila = mysqli_fetch_assoc($resResumen) ?: [];
 
     // Catálogo de médicos para el filtro desplegable
-    $resMedicos = $conexion->query(
+    $resMedicos = mysqli_query(
+        $conexion,
         "SELECT
             d.id_empleado,
             CONCAT_WS(' ', p.nombres, p.apellido_paterno, p.apellido_materno) AS nombre
@@ -270,12 +270,14 @@ try {
          ORDER BY p.nombres ASC, p.apellido_paterno ASC"
     );
     $medicos = [];
-    while ($m = $resMedicos->fetch_assoc()) {
+    while ($m = mysqli_fetch_assoc($resMedicos)) {
         $medicos[] = [
             'id_empleado' => (int) $m['id_empleado'],
             'nombre' => trim((string) $m['nombre'])
         ];
     }
+
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,

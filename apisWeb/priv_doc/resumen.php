@@ -5,10 +5,7 @@ declare(strict_types=1);
  * API: Resumen del médico
  * Ruta: apisWeb/priv_doc/resumen.php
  * Método: GET
- * Reglas:
- *  - Solo citas del médico autenticado (c.id_empleado = id_empleado del usuario).
- *  - Retorna perfil del médico, citas de hoy, próxima cita, pendientes y totales del mes,
- *    gráfica de próximos 7 días y agenda de hoy.
+ * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -19,11 +16,12 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada);
+    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada, 'ver_resumen_medico');
     $idEmpleado = (int) $contexto['id_empleado'];
 
     // 1. Perfil y especialidades del médico
-    $stmtPerfil = $conexion->prepare(
+    $stmtPerfil = mysqli_prepare(
+        $conexion,
         "SELECT
             d.id_empleado,
             d.cedula_profesional,
@@ -39,13 +37,15 @@ try {
          WHERE d.id_empleado = ?
          LIMIT 1"
     );
-    $stmtPerfil->bind_param('i', $idEmpleado);
-    $stmtPerfil->execute();
-    $perfil = $stmtPerfil->get_result()->fetch_assoc();
-    $stmtPerfil->close();
+    mysqli_stmt_bind_param($stmtPerfil, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtPerfil);
+    $resPerfil = mysqli_stmt_get_result($stmtPerfil);
+    $perfil = mysqli_fetch_assoc($resPerfil);
+    mysqli_stmt_close($stmtPerfil);
 
     // Horarios de atención del médico
-    $stmtHor = $conexion->prepare(
+    $stmtHor = mysqli_prepare(
+        $conexion,
         "SELECT DISTINCT
             dia_semana,
             TIME_FORMAT(hora_inicio, '%H:%i') AS hora_inicio,
@@ -54,13 +54,13 @@ try {
          WHERE id_empleado = ? AND activo = 1
          ORDER BY dia_semana ASC, hora_inicio ASC"
     );
-    $stmtHor->bind_param('i', $idEmpleado);
-    $stmtHor->execute();
-    $resHor = $stmtHor->get_result();
+    mysqli_stmt_bind_param($stmtHor, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtHor);
+    $resHor = mysqli_stmt_get_result($stmtHor);
 
     $diasArr = [];
     $rangos = [];
-    while ($h = $resHor->fetch_assoc()) {
+    while ($h = mysqli_fetch_assoc($resHor)) {
         $dNombre = nombreDiaCorto((int) $h['dia_semana']);
         if ($dNombre !== '' && !in_array($dNombre, $diasArr, true)) {
             $diasArr[] = $dNombre;
@@ -70,10 +70,11 @@ try {
             $rangos[] = $rango;
         }
     }
-    $stmtHor->close();
+    mysqli_stmt_close($stmtHor);
 
     // 2. Métricas del médico (solo sus propias citas)
-    $stmtMetricas = $conexion->prepare(
+    $stmtMetricas = mysqli_prepare(
+        $conexion,
         "SELECT
             SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado <> 'cancelada' THEN 1 ELSE 0 END) AS citas_hoy,
             SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado IN ('pendiente', 'confirmada', 'en_progreso') THEN 1 ELSE 0 END) AS por_atender_hoy,
@@ -90,13 +91,15 @@ try {
          FROM cita
          WHERE id_empleado = ?"
     );
-    $stmtMetricas->bind_param('i', $idEmpleado);
-    $stmtMetricas->execute();
-    $metricas = $stmtMetricas->get_result()->fetch_assoc() ?: [];
-    $stmtMetricas->close();
+    mysqli_stmt_bind_param($stmtMetricas, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtMetricas);
+    $resMetricas = mysqli_stmt_get_result($stmtMetricas);
+    $metricas = mysqli_fetch_assoc($resMetricas) ?: [];
+    mysqli_stmt_close($stmtMetricas);
 
     // 3. Próxima cita por atender (desde hoy en adelante)
-    $stmtSig = $conexion->prepare(
+    $stmtSig = mysqli_prepare(
+        $conexion,
         "SELECT
             c.id_cita,
             DATE(c.inicio) AS fecha,
@@ -116,10 +119,11 @@ try {
          ORDER BY c.inicio ASC
          LIMIT 1"
     );
-    $stmtSig->bind_param('i', $idEmpleado);
-    $stmtSig->execute();
-    $sigFila = $stmtSig->get_result()->fetch_assoc();
-    $stmtSig->close();
+    mysqli_stmt_bind_param($stmtSig, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtSig);
+    $resSig = mysqli_stmt_get_result($stmtSig);
+    $sigFila = mysqli_fetch_assoc($resSig);
+    mysqli_stmt_close($stmtSig);
 
     $siguienteCita = null;
     if ($sigFila) {
@@ -137,7 +141,8 @@ try {
     }
 
     // 4. Gráfica de los próximos 7 días
-    $stmtGraf = $conexion->prepare(
+    $stmtGraf = mysqli_prepare(
+        $conexion,
         "SELECT DATE(inicio) AS fecha, COUNT(*) AS total
          FROM cita
          WHERE id_empleado = ?
@@ -145,15 +150,15 @@ try {
            AND DATE(inicio) BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 6 DAY)
          GROUP BY DATE(inicio)"
     );
-    $stmtGraf->bind_param('i', $idEmpleado);
-    $stmtGraf->execute();
-    $resGraf = $stmtGraf->get_result();
+    mysqli_stmt_bind_param($stmtGraf, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtGraf);
+    $resGraf = mysqli_stmt_get_result($stmtGraf);
 
     $conteoPorFecha = [];
-    while ($g = $resGraf->fetch_assoc()) {
+    while ($g = mysqli_fetch_assoc($resGraf)) {
         $conteoPorFecha[$g['fecha']] = (int) $g['total'];
     }
-    $stmtGraf->close();
+    mysqli_stmt_close($stmtGraf);
 
     $grafica7Dias = [];
     $hoyObj = new DateTimeImmutable('today');
@@ -169,7 +174,8 @@ try {
     }
 
     // 5. Agenda de hoy
-    $stmtHoy = $conexion->prepare(
+    $stmtHoy = mysqli_prepare(
+        $conexion,
         "SELECT
             c.id_cita,
             DATE(c.inicio) AS fecha,
@@ -189,12 +195,12 @@ try {
            AND c.estado <> 'cancelada'
          ORDER BY c.inicio ASC"
     );
-    $stmtHoy->bind_param('i', $idEmpleado);
-    $stmtHoy->execute();
-    $resHoy = $stmtHoy->get_result();
+    mysqli_stmt_bind_param($stmtHoy, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtHoy);
+    $resHoy = mysqli_stmt_get_result($stmtHoy);
 
     $agendaHoy = [];
-    while ($c = $resHoy->fetch_assoc()) {
+    while ($c = mysqli_fetch_assoc($resHoy)) {
         $puedeMarcar = in_array($c['estado'], ['pendiente', 'confirmada', 'en_progreso'], true);
         $agendaHoy[] = [
             'id_cita' => (int) $c['id_cita'],
@@ -210,7 +216,8 @@ try {
             'puede_marcar_atendida' => $puedeMarcar
         ];
     }
-    $stmtHoy->close();
+    mysqli_stmt_close($stmtHoy);
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,

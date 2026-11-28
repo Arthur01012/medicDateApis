@@ -5,9 +5,7 @@ declare(strict_types=1);
  * API: Mi agenda del médico
  * Ruta: apisWeb/priv_doc/cargar_agenda_doc.php
  * Método: GET
- * Recibe id de sesión / id_usuario / id_empleado del doctor y devuelve su agenda en JSON
- * para cargarla en pages/private/doctor/mi_agenda.html.
- * Soporta filtros por lapso (hoy, semana, mes, todas), fecha exacta, estado e id_cita (detalle).
+ * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -18,7 +16,7 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada);
+    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada, 'ver_mi_agenda');
     $idEmpleado = (int) $contexto['id_empleado'];
 
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
@@ -27,7 +25,8 @@ try {
     // MODO DETALLE DE CITA DEL MÉDICO (INCLUYE NOTAS INTERNAS E HISTORIAL)
     // =========================================================================
     if ($idCita !== null) {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT
                 c.id_cita,
                 DATE(c.inicio) AS fecha,
@@ -56,12 +55,14 @@ try {
              WHERE c.id_cita = ? AND c.id_empleado = ?
              LIMIT 1"
         );
-        $stmt->bind_param('ii', $idCita, $idEmpleado);
-        $stmt->execute();
-        $cita = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'ii', $idCita, $idEmpleado);
+        mysqli_stmt_execute($stmt);
+        $resCita = mysqli_stmt_get_result($stmt);
+        $cita = mysqli_fetch_assoc($resCita);
+        mysqli_stmt_close($stmt);
 
         if (!$cita) {
+            cerrarBD($conexion);
             responderJson(404, [
                 'exito' => false,
                 'codigo' => 'CITA_NO_ENCONTRADA',
@@ -70,7 +71,8 @@ try {
         }
 
         // Historial de cambios de la cita
-        $stmtHist = $conexion->prepare(
+        $stmtHist = mysqli_prepare(
+            $conexion,
             "SELECT
                 h.id_historial,
                 h.estado_anterior,
@@ -85,11 +87,11 @@ try {
              WHERE h.id_cita = ?
              ORDER BY h.fecha_evento DESC"
         );
-        $stmtHist->bind_param('i', $idCita);
-        $stmtHist->execute();
-        $resHist = $stmtHist->get_result();
+        mysqli_stmt_bind_param($stmtHist, 'i', $idCita);
+        mysqli_stmt_execute($stmtHist);
+        $resHist = mysqli_stmt_get_result($stmtHist);
         $historial = [];
-        while ($h = $resHist->fetch_assoc()) {
+        while ($h = mysqli_fetch_assoc($resHist)) {
             $historial[] = [
                 'id_historial' => (int) $h['id_historial'],
                 'estado_anterior' => $h['estado_anterior'],
@@ -100,7 +102,8 @@ try {
                 'usuario' => trim((string) ($h['usuario_nombre'] ?? 'Sistema'))
             ];
         }
-        $stmtHist->close();
+        mysqli_stmt_close($stmtHist);
+        cerrarBD($conexion);
 
         $esProgramada = in_array($cita['estado'], ['pendiente', 'confirmada', 'en_progreso'], true);
         $puedeMarcar = $esProgramada && ((int) $cita['es_fecha_atendible'] === 1);
@@ -151,6 +154,7 @@ try {
         : null;
 
     if ($fechaFiltro !== null && !esFechaValida($fechaFiltro)) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'FECHA_INVALIDA',
@@ -160,6 +164,7 @@ try {
 
     $lapsosValidos = ['hoy', 'semana', 'mes', 'todas'];
     if (!in_array($lapso, $lapsosValidos, true)) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'LAPSO_INVALIDO',
@@ -169,6 +174,7 @@ try {
 
     $estadosValidos = ['pendiente', 'confirmada', 'en_progreso', 'completada', 'cancelada', 'inasistencia', 'programada', 'atendida'];
     if ($estadoFiltro !== null && !in_array($estadoFiltro, $estadosValidos, true)) {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'ESTADO_INVALIDO',
@@ -197,8 +203,6 @@ try {
             $condiciones[] = "c.estado IN ('pendiente', 'confirmada', 'en_progreso')";
         } elseif ($estadoFiltro === 'atendida') {
             $condiciones[] = "c.estado = 'completada'";
-        } elseif ($estadoFiltro === 'cancelada') {
-            $condiciones[] = "c.estado IN ('cancelada', 'inasistencia')";
         } else {
             $condiciones[] = 'c.estado = ?';
             $tipos .= 's';
@@ -227,13 +231,13 @@ try {
             WHERE " . implode(' AND ', $condiciones) . "
             ORDER BY c.inicio ASC";
 
-    $stmt = $conexion->prepare($sql);
-    $stmt->bind_param($tipos, ...$parametros);
-    $stmt->execute();
-    $res = $stmt->get_result();
+    $stmt = mysqli_prepare($conexion, $sql);
+    mysqli_stmt_bind_param($stmt, $tipos, ...$parametros);
+    mysqli_stmt_execute($stmt);
+    $res = mysqli_stmt_get_result($stmt);
 
     $citas = [];
-    while ($fila = $res->fetch_assoc()) {
+    while ($fila = mysqli_fetch_assoc($res)) {
         $esProgramada = in_array($fila['estado'], ['pendiente', 'confirmada', 'en_progreso'], true);
         $citas[] = [
             'id_cita' => (int) $fila['id_cita'],
@@ -251,7 +255,8 @@ try {
             'puede_marcar_atendida' => $esProgramada && ((int) $fila['es_fecha_atendible'] === 1)
         ];
     }
-    $stmt->close();
+    mysqli_stmt_close($stmt);
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,

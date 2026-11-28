@@ -5,10 +5,7 @@ declare(strict_types=1);
  * API: Pacientes y ficha del asistente (SOLO LECTURA)
  * Ruta: apisWeb/apis_asist/ficha_pacientes.php
  * Método: GET
- * Reglas:
- *  - Lista de pacientes con búsqueda por nombre, correo o teléfono.
- *  - Ficha individual (?id_paciente=X) con sus citas.
- *  - Solo lectura: sin notas médicas privadas ni notas internas de citas.
+ * Conexión: Procedimental (mysqli_*) con verificación de permisos (asistente / administrador).
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -19,7 +16,7 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    $contexto = validarUsuarioPorRol($conexion, ['asistente', 'administrador'], $entrada);
+    $contexto = validarUsuarioPorRol($conexion, ['asistente', 'administrador'], $entrada, 'ver_pacientes_asistente');
 
     $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
 
@@ -27,7 +24,8 @@ try {
     // MODO FICHA INDIVIDUAL DEL PACIENTE (SOLO LECTURA, SIN NOTAS DEL MÉDICO)
     // =========================================================================
     if ($idPaciente !== null) {
-        $stmt = $conexion->prepare(
+        $stmt = mysqli_prepare(
+            $conexion,
             "SELECT
                 pa.id_paciente,
                 pa.estado,
@@ -43,12 +41,14 @@ try {
              WHERE pa.id_paciente = ?
              LIMIT 1"
         );
-        $stmt->bind_param('i', $idPaciente);
-        $stmt->execute();
-        $paciente = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        mysqli_stmt_bind_param($stmt, 'i', $idPaciente);
+        mysqli_stmt_execute($stmt);
+        $resPac = mysqli_stmt_get_result($stmt);
+        $paciente = mysqli_fetch_assoc($resPac);
+        mysqli_stmt_close($stmt);
 
         if (!$paciente) {
+            cerrarBD($conexion);
             responderJson(404, [
                 'exito' => false,
                 'codigo' => 'PACIENTE_NO_ENCONTRADO',
@@ -57,7 +57,8 @@ try {
         }
 
         // Citas del paciente SIN notas_internas
-        $stmtCitas = $conexion->prepare(
+        $stmtCitas = mysqli_prepare(
+            $conexion,
             "SELECT
                 c.id_cita,
                 DATE(c.inicio) AS fecha,
@@ -74,12 +75,12 @@ try {
              WHERE c.id_paciente = ?
              ORDER BY c.inicio DESC"
         );
-        $stmtCitas->bind_param('i', $idPaciente);
-        $stmtCitas->execute();
-        $resCitas = $stmtCitas->get_result();
+        mysqli_stmt_bind_param($stmtCitas, 'i', $idPaciente);
+        mysqli_stmt_execute($stmtCitas);
+        $resCitas = mysqli_stmt_get_result($stmtCitas);
 
         $citas = [];
-        while ($c = $resCitas->fetch_assoc()) {
+        while ($c = mysqli_fetch_assoc($resCitas)) {
             $citas[] = [
                 'id_cita' => (int) $c['id_cita'],
                 'fecha' => $c['fecha'],
@@ -91,7 +92,8 @@ try {
                 'tipo_atencion' => $c['tipo_atencion']
             ];
         }
-        $stmtCitas->close();
+        mysqli_stmt_close($stmtCitas);
+        cerrarBD($conexion);
 
         responderJson(200, [
             'exito' => true,
@@ -146,15 +148,15 @@ try {
             WHERE " . implode(' AND ', $condiciones) . "
             ORDER BY p.nombres ASC, p.apellido_paterno ASC";
 
-    $stmt = $conexion->prepare($sql);
+    $stmt = mysqli_prepare($conexion, $sql);
     if ($tipos !== '') {
-        $stmt->bind_param($tipos, ...$parametros);
+        mysqli_stmt_bind_param($stmt, $tipos, ...$parametros);
     }
-    $stmt->execute();
-    $res = $stmt->get_result();
+    mysqli_stmt_execute($stmt);
+    $res = mysqli_stmt_get_result($stmt);
 
     $pacientes = [];
-    while ($fila = $res->fetch_assoc()) {
+    while ($fila = mysqli_fetch_assoc($res)) {
         $pacientes[] = [
             'id_paciente' => (int) $fila['id_paciente'],
             'nombre' => trim((string) $fila['nombre_completo']),
@@ -165,7 +167,8 @@ try {
             'total_citas' => (int) $fila['total_citas']
         ];
     }
-    $stmt->close();
+    mysqli_stmt_close($stmt);
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,

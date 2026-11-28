@@ -2,6 +2,11 @@
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
+/**
+ * Conexión procedimental a la base de datos MySQL (innegone_bd_medicdate).
+ *
+ * @return mysqli
+ */
 function conectarBD(): mysqli
 {
     $host = getenv('DB_HOST') ?: 'medicdate.innego.net';
@@ -10,8 +15,12 @@ function conectarBD(): mysqli
     $baseDatos = getenv('DB_NAME') ?: 'innegone_bd_medicdate';
 
     try {
-        $conexion = new mysqli($host, $usuario, $contrasena, $baseDatos);
-        $conexion->set_charset('utf8mb4');
+        $conexion = mysqli_connect($host, $usuario, $contrasena, $baseDatos);
+        if (!$conexion) {
+            throw new RuntimeException('Error al inicializar la conexión procedimental con MySQL.');
+        }
+
+        mysqli_set_charset($conexion, 'utf8mb4');
 
         return $conexion;
     } catch (mysqli_sql_exception $excepcion) {
@@ -22,6 +31,16 @@ function conectarBD(): mysqli
             0,
             $excepcion
         );
+    }
+}
+
+/**
+ * Cierra de forma procedimental una conexión MySQL activa.
+ */
+function cerrarBD(?mysqli $conexion): void
+{
+    if ($conexion instanceof mysqli) {
+        mysqli_close($conexion);
     }
 }
 

@@ -4,10 +4,8 @@ declare(strict_types=1);
 /**
  * API: Mis pacientes del médico (lista, historial, notas médicas y alergias)
  * Ruta: apisWeb/priv_doc/cargar_pacientes.php
- * Métodos:
- *  - GET: Lista de pacientes atendidos/agendados con este médico (con búsqueda)
- *         o detalle + historial (?id_paciente=X) incluyendo alergias, notas_medicas y notas de cada cita.
- *  - POST: Actualizar alergias y notas_medicas de un paciente propio del médico.
+ * Métodos: GET, POST
+ * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
  */
 
 require_once __DIR__ . '/../config/api_helper.php';
@@ -18,7 +16,7 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada);
+    $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada, 'ver_mis_pacientes');
     $idEmpleado = (int) $contexto['id_empleado'];
     $idUsuario = (int) $contexto['id_usuario'];
     $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -29,6 +27,7 @@ try {
     if ($metodo === 'POST') {
         $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
         if ($idPaciente === null) {
+            cerrarBD($conexion);
             responderJson(422, [
                 'exito' => false,
                 'codigo' => 'ID_PACIENTE_REQUERIDO',
@@ -37,15 +36,28 @@ try {
         }
 
         // Verificar que el paciente pertenezca a los atendidos/agendados del médico
-        $stmtRel = $conexion->prepare(
+        $stmtRel = mysqli_prepare(
+            $conexion,
             "SELECT 1 FROM cita WHERE id_paciente = ? AND id_empleado = ? LIMIT 1"
         );
-        $stmtRel->bind_param('ii', $idPaciente, $idEmpleado);
-        $stmtRel->execute();
-        $tieneRelacion = (bool) $stmtRel->get_result()->fetch_assoc();
-        $stmtRel->close();
+        mysqli_stmt_bind_param($stmtRel, 'ii', $idPaciente, $idEmpleado);
+        mysqli_stmt_execute($stmtRel);
+        $resRel = mysqli_stmt_get_result($stmtRel);
+        $tieneRelacion = (bool) mysqli_fetch_assoc($resRel);
+        mysqli_stmt_close($stmtRel);
 
         if (!$tieneRelacion) {
+            registrarAuditoria(
+                $conexion,
+                $idUsuario,
+                'mis_pacientes',
+                'editar_paciente_ajeno',
+                'paciente',
+                (string) $idPaciente,
+                'rechazado',
+                'Intento de editar expediente de paciente no asignado al médico.'
+            );
+            cerrarBD($conexion);
             responderJson(403, [
                 'exito' => false,
                 'codigo' => 'PACIENTE_NO_ASIGNADO',
@@ -59,12 +71,13 @@ try {
         $alergiasDb = $alergias !== '' ? $alergias : null;
         $notasDb = $notasMedicas !== '' ? $notasMedicas : null;
 
-        $stmtUpd = $conexion->prepare(
+        $stmtUpd = mysqli_prepare(
+            $conexion,
             "UPDATE paciente SET alergias = ?, notas_medicas = ? WHERE id_paciente = ?"
         );
-        $stmtUpd->bind_param('ssi', $alergiasDb, $notasDb, $idPaciente);
-        $stmtUpd->execute();
-        $stmtUpd->close();
+        mysqli_stmt_bind_param($stmtUpd, 'ssi', $alergiasDb, $notasDb, $idPaciente);
+        mysqli_stmt_execute($stmtUpd);
+        mysqli_stmt_close($stmtUpd);
 
         registrarAuditoria(
             $conexion,
@@ -76,6 +89,8 @@ try {
             'correcto',
             'El médico actualizó alergias/notas médicas del paciente.'
         );
+
+        cerrarBD($conexion);
 
         responderJson(200, [
             'exito' => true,
@@ -94,8 +109,8 @@ try {
     $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
 
     if ($idPaciente !== null) {
-        // Confirmar relación médico-paciente
-        $stmtPac = $conexion->prepare(
+        $stmtPac = mysqli_prepare(
+            $conexion,
             "SELECT
                 pa.id_paciente,
                 pa.alergias,
@@ -114,12 +129,14 @@ try {
                )
              LIMIT 1"
         );
-        $stmtPac->bind_param('ii', $idPaciente, $idEmpleado);
-        $stmtPac->execute();
-        $pac = $stmtPac->get_result()->fetch_assoc();
-        $stmtPac->close();
+        mysqli_stmt_bind_param($stmtPac, 'ii', $idPaciente, $idEmpleado);
+        mysqli_stmt_execute($stmtPac);
+        $resPac = mysqli_stmt_get_result($stmtPac);
+        $pac = mysqli_fetch_assoc($resPac);
+        mysqli_stmt_close($stmtPac);
 
         if (!$pac) {
+            cerrarBD($conexion);
             responderJson(404, [
                 'exito' => false,
                 'codigo' => 'PACIENTE_NO_ENCONTRADO',
@@ -128,7 +145,8 @@ try {
         }
 
         // Historial de citas de ese paciente con este médico (incluye notas_internas)
-        $stmtCitas = $conexion->prepare(
+        $stmtCitas = mysqli_prepare(
+            $conexion,
             "SELECT
                 c.id_cita,
                 DATE(c.inicio) AS fecha,
@@ -142,12 +160,12 @@ try {
              WHERE c.id_paciente = ? AND c.id_empleado = ?
              ORDER BY c.inicio DESC"
         );
-        $stmtCitas->bind_param('ii', $idPaciente, $idEmpleado);
-        $stmtCitas->execute();
-        $resCitas = $stmtCitas->get_result();
+        mysqli_stmt_bind_param($stmtCitas, 'ii', $idPaciente, $idEmpleado);
+        mysqli_stmt_execute($stmtCitas);
+        $resCitas = mysqli_stmt_get_result($stmtCitas);
 
         $historial = [];
-        while ($c = $resCitas->fetch_assoc()) {
+        while ($c = mysqli_fetch_assoc($resCitas)) {
             $historial[] = [
                 'id_cita' => (int) $c['id_cita'],
                 'fecha' => $c['fecha'],
@@ -159,7 +177,8 @@ try {
                 'tipo_atencion' => $c['tipo_atencion']
             ];
         }
-        $stmtCitas->close();
+        mysqli_stmt_close($stmtCitas);
+        cerrarBD($conexion);
 
         responderJson(200, [
             'exito' => true,
@@ -222,13 +241,13 @@ try {
                      p.fecha_nacimiento, p.correo_contacto, u.correo_acceso, p.telefono_principal
             ORDER BY p.nombres ASC, p.apellido_paterno ASC";
 
-    $stmt = $conexion->prepare($sql);
-    $stmt->bind_param($tipos, ...$parametros);
-    $stmt->execute();
-    $res = $stmt->get_result();
+    $stmt = mysqli_prepare($conexion, $sql);
+    mysqli_stmt_bind_param($stmt, $tipos, ...$parametros);
+    mysqli_stmt_execute($stmt);
+    $res = mysqli_stmt_get_result($stmt);
 
     $pacientes = [];
-    while ($fila = $res->fetch_assoc()) {
+    while ($fila = mysqli_fetch_assoc($res)) {
         $proxFecha = null;
         $proxHora = null;
         if (!empty($fila['proxima_cita_dt'])) {
@@ -251,7 +270,8 @@ try {
             'proxima_cita_hora' => $proxHora
         ];
     }
-    $stmt->close();
+    mysqli_stmt_close($stmt);
+    cerrarBD($conexion);
 
     responderJson(200, [
         'exito' => true,
