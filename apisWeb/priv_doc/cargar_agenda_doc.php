@@ -107,7 +107,7 @@ try {
 
         $esProgramada = in_array($cita['estado'], ['pendiente', 'confirmada', 'en_progreso'], true);
         $puedeMarcar = $esProgramada && ((int) $cita['es_fecha_atendible'] === 1);
-        $puedeEditarNotas = $cita['estado'] !== 'cancelada';
+        $puedeEditarNotas = !in_array($cita['estado'], ['cancelada', 'inasistencia'], true);
 
         responderJson(200, [
             'exito' => true,
@@ -203,6 +203,8 @@ try {
             $condiciones[] = "c.estado IN ('pendiente', 'confirmada', 'en_progreso')";
         } elseif ($estadoFiltro === 'atendida') {
             $condiciones[] = "c.estado = 'completada'";
+        } elseif ($estadoFiltro === 'cancelada') {
+            $condiciones[] = "c.estado IN ('cancelada', 'inasistencia')";
         } else {
             $condiciones[] = 'c.estado = ?';
             $tipos .= 's';

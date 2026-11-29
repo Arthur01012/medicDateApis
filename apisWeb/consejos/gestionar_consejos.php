@@ -181,6 +181,29 @@ try {
     $fechaPublicacion = $fecha . ' 12:00:00';
 
     if ($idContenido !== null) {
+        // Verificar existencia previa antes de actualizar
+        $stmtVer = mysqli_prepare(
+            $conexion,
+            "SELECT id_contenido
+             FROM contenido_informativo
+             WHERE id_contenido = ? AND tipo IN ('consejo', 'noticia')
+             LIMIT 1"
+        );
+        mysqli_stmt_bind_param($stmtVer, 'i', $idContenido);
+        mysqli_stmt_execute($stmtVer);
+        $resVer = mysqli_stmt_get_result($stmtVer);
+        $existeRegistro = (bool) mysqli_fetch_assoc($resVer);
+        mysqli_stmt_close($stmtVer);
+
+        if (!$existeRegistro) {
+            cerrarBD($conexion);
+            responderJson(404, [
+                'exito' => false,
+                'codigo' => 'PUBLICACION_NO_ENCONTRADA',
+                'mensaje' => 'No se encontró la publicación que intentas editar.'
+            ]);
+        }
+
         $stmtUpd = mysqli_prepare(
             $conexion,
             "UPDATE contenido_informativo

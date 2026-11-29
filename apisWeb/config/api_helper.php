@@ -9,13 +9,64 @@ require_once __DIR__ . '/conexion.php';
 const ROLES_PERSONAL_AUTORIZADO = ['administrador', 'medico', 'asistente'];
 
 /**
- * Configura encabezados estándar JSON, CORS y no-cache para las APIs web.
+ * Orígenes CORS permitidos por defecto (producción y desarrollo local).
+ */
+const ORIGENES_CORS_PERMITIDOS = [
+    'https://medicdate.innego.net',
+    'http://medicdate.innego.net',
+    'http://localhost',
+    'https://localhost',
+    'http://127.0.0.1',
+    'https://127.0.0.1',
+];
+
+/**
+ * Determina si el encabezado Origin está autorizado para CORS.
+ */
+function origenCorsPermitido(string $origen): bool
+{
+    $origenLimpio = rtrim(trim($origen), '/');
+    if ($origenLimpio === '') {
+        return false;
+    }
+
+    $envOrigenes = getenv('MEDICDATE_ALLOWED_ORIGINS');
+    $listaPermitidos = ORIGENES_CORS_PERMITIDOS;
+    if (is_string($envOrigenes) && trim($envOrigenes) !== '') {
+        $extra = array_map(
+            static fn(string $item): string => rtrim(trim($item), '/'),
+            explode(',', $envOrigenes)
+        );
+        $listaPermitidos = array_values(array_unique(array_merge($listaPermitidos, array_filter($extra))));
+    }
+
+    if (in_array($origenLimpio, $listaPermitidos, true)) {
+        return true;
+    }
+
+    // Permitir localhost / 127.0.0.1 con puerto en desarrollo local
+    if (preg_match('#^https?://(localhost|127\.0\.0\.1)(:\d{1,5})?$#i', $origenLimpio)) {
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * Configura encabezados estándar JSON, CORS restringido y no-cache para las APIs web.
  */
 function inicializarApiWeb(array $metodosPermitidos = ['GET']): void
 {
     $metodos = array_unique(array_merge($metodosPermitidos, ['OPTIONS']));
     header('Content-Type: application/json; charset=UTF-8');
-    header('Access-Control-Allow-Origin: *');
+
+    $origen = isset($_SERVER['HTTP_ORIGIN']) ? trim((string) $_SERVER['HTTP_ORIGIN']) : '';
+    if ($origen !== '' && origenCorsPermitido($origen)) {
+        header('Access-Control-Allow-Origin: ' . $origen);
+        header('Access-Control-Allow-Credentials: true');
+        header('Vary: Origin');
+    }
+
     header('Access-Control-Allow-Methods: ' . implode(', ', $metodos));
     header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Session-Token, Cache-Control, Pragma');
     header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
@@ -99,141 +150,121 @@ function esFechaValida(?string $fecha): bool
 }
 
 /**
- * Extrae el token de sesión desde headers o parámetros.
+ * Determina el rol principal del personal por jerarquía.
  */
-function obtenerTokenSesion(array $entrada): ?string
+function determinarRolPrincipal(array $rolesAutorizados): string
 {
-    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
-    if (preg_match('/Bearer\s+(.+)/i', $auth, $coincidencias)) {
+    if (in_array('administrador', $rolesAutorizados, true)) {
+        return 'administrador';
+    }
+    if (in_array('medico', $rolesAutorizados, true)) {
+        return 'medico';
+    }
+    if (in_array('asistente', $rolesAutorizados, true)) {
+        return 'asistente';
+    }
+    return $rolesAutorizados[0] ?? '';
+}
+
+/**
+ * Extrae el token de sesión exclusivamente desde encabezados autorizados
+ * (Authorization: Bearer, X-Session-Token) o cookie HttpOnly.
+ * Nunca acepta tokens por query string ni parámetros de entrada.
+ */
+function obtenerTokenSesion(array $entrada = []): ?string
+{
+    $auth = $_SERVER['HTTP_AUTHORIZATION']
+        ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION']
+        ?? '';
+
+    if ($auth === '' && function_exists('getallheaders')) {
+        $encabezados = getallheaders();
+        if (is_array($encabezados)) {
+            foreach ($encabezados as $nombre => $valor) {
+                $clave = strtolower((string) $nombre);
+                if ($clave === 'authorization' && is_string($valor)) {
+                    $auth = $valor;
+                    break;
+                }
+            }
+        }
+    }
+
+    if ($auth !== '' && preg_match('/^\s*Bearer\s+([^\s]+)\s*$/i', $auth, $coincidencias)) {
         return trim($coincidencias[1]);
     }
+
     if (!empty($_SERVER['HTTP_X_SESSION_TOKEN'])) {
         return trim((string) $_SERVER['HTTP_X_SESSION_TOKEN']);
     }
-    if (!empty($entrada['token']) && is_string($entrada['token'])) {
-        return trim($entrada['token']);
+
+    if (function_exists('getallheaders')) {
+        $encabezados = getallheaders();
+        if (is_array($encabezados)) {
+            foreach ($encabezados as $nombre => $valor) {
+                if (strtolower((string) $nombre) === 'x-session-token' && is_string($valor) && trim($valor) !== '') {
+                    return trim($valor);
+                }
+            }
+        }
     }
+
+    if (!empty($_COOKIE['medicdate_token']) && is_string($_COOKIE['medicdate_token'])) {
+        return trim($_COOKIE['medicdate_token']);
+    }
+
     return null;
 }
 
 /**
- * Verifica de manera procedimental la identidad del usuario, su estado activo,
- * que pertenezca exclusivamente al personal autorizado (administrador, medico o asistente)
- * y que cuente con el rol y permiso requerido para la operación solicitada.
+ * Verifica de manera procedimental la identidad del usuario mediante token de sesión activo,
+ * su estado vigente, que pertenezca exclusivamente al personal autorizado
+ * (administrador, medico o asistente) y que cuente con el rol y permiso requerido.
  */
 function validarUsuarioPorRol(
     mysqli $conexion,
     array $rolesPermitidos,
-    array $entrada,
+    array $entrada = [],
     ?string $codigoPermisoRequerido = null
 ): array {
     $token = obtenerTokenSesion($entrada);
-    $idSesion = enteroPositivo($entrada['id_sesion'] ?? null);
-    $correoParam = isset($entrada['correo_acceso'])
-        ? trim((string) $entrada['correo_acceso'])
-        : (isset($entrada['correo']) ? trim((string) $entrada['correo']) : '');
-    $idUsuarioParam = enteroPositivo($entrada['id_usuario'] ?? null);
-    $idEmpleadoParam = enteroPositivo($entrada['id_empleado'] ?? ($entrada['id_doctor'] ?? null));
 
-    $idUsuario = null;
-
-    // 1. Validar sesión por token
-    if ($token !== null) {
-        $hash = hash('sha256', $token);
-        $stmt = mysqli_prepare(
-            $conexion,
-            "SELECT id_usuario
-             FROM sesion_usuario
-             WHERE (token_hash = ? OR token_hash = ?)
-               AND fecha_revocacion IS NULL
-               AND fecha_expiracion > NOW()
-             LIMIT 1"
-        );
-        mysqli_stmt_bind_param($stmt, 'ss', $hash, $token);
-        mysqli_stmt_execute($stmt);
-        $resultado = mysqli_stmt_get_result($stmt);
-        $fila = mysqli_fetch_assoc($resultado);
-        mysqli_stmt_close($stmt);
-
-        if (!$fila) {
-            responderJson(401, [
-                'exito' => false,
-                'codigo' => 'SESION_INVALIDA',
-                'mensaje' => 'Tu sesión expiró o no es válida. Inicia sesión nuevamente.'
-            ]);
-        }
-        $idUsuario = (int) $fila['id_usuario'];
-    } elseif ($idSesion !== null) {
-        $stmt = mysqli_prepare(
-            $conexion,
-            "SELECT id_usuario
-             FROM sesion_usuario
-             WHERE id_sesion = ?
-               AND fecha_revocacion IS NULL
-               AND fecha_expiracion > NOW()
-             LIMIT 1"
-        );
-        mysqli_stmt_bind_param($stmt, 'i', $idSesion);
-        mysqli_stmt_execute($stmt);
-        $resultado = mysqli_stmt_get_result($stmt);
-        $fila = mysqli_fetch_assoc($resultado);
-        mysqli_stmt_close($stmt);
-
-        if (!$fila) {
-            responderJson(401, [
-                'exito' => false,
-                'codigo' => 'SESION_INVALIDA',
-                'mensaje' => 'La sesión especificada no es válida o ya expiró.'
-            ]);
-        }
-        $idUsuario = (int) $fila['id_usuario'];
-    } elseif ($correoParam !== '') {
-        $stmt = mysqli_prepare(
-            $conexion,
-            "SELECT id_usuario FROM usuario WHERE LOWER(correo_acceso) = LOWER(?) LIMIT 1"
-        );
-        mysqli_stmt_bind_param($stmt, 's', $correoParam);
-        mysqli_stmt_execute($stmt);
-        $resultado = mysqli_stmt_get_result($stmt);
-        $fila = mysqli_fetch_assoc($resultado);
-        mysqli_stmt_close($stmt);
-
-        if ($fila) {
-            $idUsuario = (int) $fila['id_usuario'];
-        }
-    }
-
-    if ($idUsuario === null && $idUsuarioParam !== null) {
-        $idUsuario = $idUsuarioParam;
-    }
-
-    if ($idUsuario === null && $idEmpleadoParam !== null && in_array('medico', $rolesPermitidos, true)) {
-        $stmt = mysqli_prepare(
-            $conexion,
-            "SELECT u.id_usuario
-             FROM empleado e
-             INNER JOIN usuario u ON u.id_persona = e.id_persona
-             WHERE e.id_empleado = ?
-             LIMIT 1"
-        );
-        mysqli_stmt_bind_param($stmt, 'i', $idEmpleadoParam);
-        mysqli_stmt_execute($stmt);
-        $resultado = mysqli_stmt_get_result($stmt);
-        $fila = mysqli_fetch_assoc($resultado);
-        mysqli_stmt_close($stmt);
-
-        if ($fila) {
-            $idUsuario = (int) $fila['id_usuario'];
-        }
-    }
-
-    if ($idUsuario === null) {
+    if ($token === null || $token === '') {
         responderJson(401, [
             'exito' => false,
             'codigo' => 'AUTENTICACION_REQUERIDA',
             'mensaje' => 'Se requiere iniciar sesión con una cuenta autorizada para realizar esta acción.'
         ]);
     }
+
+    // 1. Validar sesión exclusivamente por hash SHA-256 del token en sesion_usuario
+    $hash = hash('sha256', $token);
+    $stmt = mysqli_prepare(
+        $conexion,
+        "SELECT id_sesion, id_usuario, fecha_expiracion
+         FROM sesion_usuario
+         WHERE token_hash = ?
+           AND fecha_revocacion IS NULL
+           AND fecha_expiracion > NOW()
+         LIMIT 1"
+    );
+    mysqli_stmt_bind_param($stmt, 's', $hash);
+    mysqli_stmt_execute($stmt);
+    $resultado = mysqli_stmt_get_result($stmt);
+    $filaSesion = mysqli_fetch_assoc($resultado);
+    mysqli_stmt_close($stmt);
+
+    if (!$filaSesion) {
+        responderJson(401, [
+            'exito' => false,
+            'codigo' => 'SESION_INVALIDA',
+            'mensaje' => 'Tu sesión expiró o no es válida. Inicia sesión nuevamente.'
+        ]);
+    }
+
+    $idSesion = (int) $filaSesion['id_sesion'];
+    $idUsuario = (int) $filaSesion['id_usuario'];
+    $fechaExpiracion = (string) $filaSesion['fecha_expiracion'];
 
     // 2. Consultar datos del usuario y estado de su cuenta
     $stmt = mysqli_prepare(
@@ -402,13 +433,19 @@ function validarUsuarioPorRol(
         ]);
     }
 
+    $rolesPersonal = array_values(array_intersect($roles, ROLES_PERSONAL_AUTORIZADO));
+    $rolPrincipal = determinarRolPrincipal($rolesPersonal);
+
     return [
+        'id_sesion' => $idSesion,
+        'fecha_expiracion' => $fechaExpiracion,
         'id_usuario' => (int) $usuario['id_usuario'],
         'id_persona' => (int) $usuario['id_persona'],
         'id_empleado' => $idEmpleado,
         'nombre_completo' => trim((string) $usuario['nombre_completo']),
         'correo' => (string) $usuario['correo_acceso'],
-        'roles' => $roles,
+        'rol' => $rolPrincipal,
+        'roles' => $rolesPersonal,
         'permisos' => $permisos
     ];
 }

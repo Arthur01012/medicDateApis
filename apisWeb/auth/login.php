@@ -121,39 +121,69 @@ try {
         ]);
     }
 
-    // Determinar rol principal por jerarquía
-    $rolPrincipal = $rolesAutorizados[0];
-    if (in_array('administrador', $rolesAutorizados, true)) {
-        $rolPrincipal = 'administrador';
-    } elseif (in_array('medico', $rolesAutorizados, true)) {
-        $rolPrincipal = 'medico';
-    } elseif (in_array('asistente', $rolesAutorizados, true)) {
-        $rolPrincipal = 'asistente';
+    // Verificar estado de empleado si la cuenta está vinculada a uno
+    $idEmpleado = $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null;
+    if ($idEmpleado !== null && isset($usuario['estado_empleado']) && $usuario['estado_empleado'] !== 'activo') {
+        registrarAuditoria(
+            $conexion,
+            $idUsuario,
+            'acceso',
+            'login_empleado_inactivo',
+            'empleado',
+            (string) $idEmpleado,
+            'rechazado',
+            'Intento de inicio de sesión con perfil de empleado en estado: ' . $usuario['estado_empleado']
+        );
+        cerrarBD($conexion);
+        responderJson(403, [
+            'exito' => false,
+            'codigo' => 'EMPLEADO_INACTIVO',
+            'mensaje' => 'Tu perfil de empleado se encuentra inactivo. Habla con el administrador.'
+        ]);
     }
 
-    // Crear sesión en sesion_usuario y actualizar ultimo_acceso
+    // Determinar rol principal por jerarquía
+    $rolPrincipal = determinarRolPrincipal($rolesAutorizados);
+
+    // Crear sesión en sesion_usuario y actualizar ultimo_acceso (sin silenciar errores)
     $token = bin2hex(random_bytes(32));
     $tokenHash = hash('sha256', $token);
-    $idSesion = null;
+    $duracionHoras = 12;
 
-    try {
-        $stmtSes = mysqli_prepare(
-            $conexion,
-            "INSERT INTO sesion_usuario (id_usuario, token_hash, plataforma, fecha_expiracion)
-             VALUES (?, ?, 'web', DATE_ADD(NOW(), INTERVAL 12 HOUR))"
-        );
-        mysqli_stmt_bind_param($stmtSes, 'is', $idUsuario, $tokenHash);
-        mysqli_stmt_execute($stmtSes);
-        $idSesion = (int) mysqli_insert_id($conexion);
-        mysqli_stmt_close($stmtSes);
+    $stmtSes = mysqli_prepare(
+        $conexion,
+        "INSERT INTO sesion_usuario (id_usuario, token_hash, plataforma, fecha_expiracion)
+         VALUES (?, ?, 'web', DATE_ADD(NOW(), INTERVAL ? HOUR))"
+    );
+    mysqli_stmt_bind_param($stmtSes, 'isi', $idUsuario, $tokenHash, $duracionHoras);
+    mysqli_stmt_execute($stmtSes);
+    $idSesion = (int) mysqli_insert_id($conexion);
+    mysqli_stmt_close($stmtSes);
 
-        $stmtAcc = mysqli_prepare($conexion, "UPDATE usuario SET ultimo_acceso = NOW() WHERE id_usuario = ?");
-        mysqli_stmt_bind_param($stmtAcc, 'i', $idUsuario);
-        mysqli_stmt_execute($stmtAcc);
-        mysqli_stmt_close($stmtAcc);
-    } catch (Throwable $e) {
-        error_log('Aviso al registrar sesion_usuario: ' . $e->getMessage());
+    if ($idSesion <= 0) {
+        cerrarBD($conexion);
+        responderJson(500, [
+            'exito' => false,
+            'codigo' => 'ERROR_CREAR_SESION',
+            'mensaje' => 'No fue posible registrar la sesión de usuario.'
+        ]);
     }
+
+    $stmtExp = mysqli_prepare(
+        $conexion,
+        "SELECT fecha_expiracion FROM sesion_usuario WHERE id_sesion = ? LIMIT 1"
+    );
+    mysqli_stmt_bind_param($stmtExp, 'i', $idSesion);
+    mysqli_stmt_execute($stmtExp);
+    $resExp = mysqli_stmt_get_result($stmtExp);
+    $filaExp = mysqli_fetch_assoc($resExp);
+    mysqli_stmt_close($stmtExp);
+    $fechaExpiracion = (string) ($filaExp['fecha_expiracion'] ?? date('Y-m-d H:i:s', time() + ($duracionHoras * 3600)));
+
+    $stmtAcc = mysqli_prepare($conexion, "UPDATE usuario SET ultimo_acceso = NOW() WHERE id_usuario = ?");
+    mysqli_stmt_bind_param($stmtAcc, 'i', $idUsuario);
+    mysqli_stmt_execute($stmtAcc);
+    mysqli_stmt_close($stmtAcc);
 
     registrarAuditoria(
         $conexion,
@@ -174,7 +204,7 @@ try {
         'usuario' => [
             'id_usuario' => $idUsuario,
             'id_persona' => (int) $usuario['id_persona'],
-            'id_empleado' => $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null,
+            'id_empleado' => $idEmpleado,
             'nombre' => trim((string) $usuario['nombre_completo']),
             'correo' => (string) $usuario['correo_acceso'],
             'rol' => $rolPrincipal,
@@ -182,7 +212,9 @@ try {
         ],
         'sesion' => [
             'id_sesion' => $idSesion,
-            'token' => $token
+            'token' => $token,
+            'fecha_expiracion' => $fechaExpiracion,
+            'expira_en_segundos' => $duracionHoras * 3600
         ]
     ]);
 } catch (RuntimeException $e) {
