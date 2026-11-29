@@ -179,6 +179,8 @@ try {
             $condiciones[] = "c.estado IN ('pendiente', 'confirmada', 'en_progreso')";
         } elseif ($estadoFiltro === 'atendida') {
             $condiciones[] = "c.estado = 'completada'";
+        } elseif ($estadoFiltro === 'cancelada') {
+            $condiciones[] = "c.estado IN ('cancelada', 'inasistencia')";
         } else {
             $condiciones[] = 'c.estado = ?';
             $tipos .= 's';
@@ -250,7 +252,7 @@ try {
     $resResumen = mysqli_query(
         $conexion,
         "SELECT
-            (SELECT COUNT(*) FROM cita WHERE DATE(inicio) = CURDATE() AND estado <> 'cancelada') AS citas_hoy,
+            (SELECT COUNT(*) FROM cita WHERE DATE(inicio) = CURDATE() AND estado NOT IN ('cancelada', 'inasistencia')) AS citas_hoy,
             (SELECT COUNT(*) FROM cita WHERE estado IN ('pendiente', 'confirmada', 'en_progreso')) AS programadas,
             (SELECT COUNT(*) FROM paciente WHERE estado = 'activo') AS total_pacientes,
             (SELECT COUNT(*) FROM doctor d INNER JOIN empleado em ON em.id_empleado = d.id_empleado WHERE em.estado = 'activo') AS total_medicos"

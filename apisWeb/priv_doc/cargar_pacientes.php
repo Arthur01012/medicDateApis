@@ -227,7 +227,7 @@ try {
                 p.fecha_nacimiento,
                 COALESCE(p.correo_contacto, u.correo_acceso) AS correo,
                 p.telefono_principal AS telefono,
-                SUM(CASE WHEN c.estado <> 'cancelada' THEN 1 ELSE 0 END) AS total_citas,
+                SUM(CASE WHEN c.estado NOT IN ('cancelada', 'inasistencia') THEN 1 ELSE 0 END) AS total_citas,
                 MAX(CASE WHEN c.estado = 'completada' THEN DATE(c.inicio) ELSE NULL END) AS ultima_consulta,
                 MIN(CASE WHEN c.estado IN ('pendiente', 'confirmada', 'en_progreso') AND DATE(c.inicio) >= CURDATE()
                          THEN c.inicio ELSE NULL END) AS proxima_cita_dt

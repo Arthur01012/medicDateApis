@@ -76,13 +76,13 @@ try {
     $stmtMetricas = mysqli_prepare(
         $conexion,
         "SELECT
-            SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado <> 'cancelada' THEN 1 ELSE 0 END) AS citas_hoy,
+            SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado NOT IN ('cancelada', 'inasistencia') THEN 1 ELSE 0 END) AS citas_hoy,
             SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado IN ('pendiente', 'confirmada', 'en_progreso') THEN 1 ELSE 0 END) AS por_atender_hoy,
             SUM(CASE WHEN DATE(inicio) = CURDATE() AND estado = 'completada' THEN 1 ELSE 0 END) AS atendidas_hoy,
             SUM(CASE WHEN DATE(inicio) BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 6 DAY)
                       AND estado IN ('pendiente', 'confirmada', 'en_progreso') THEN 1 ELSE 0 END) AS proximos_7_dias,
             SUM(CASE WHEN YEAR(inicio) = YEAR(CURDATE()) AND MONTH(inicio) = MONTH(CURDATE())
-                      AND estado <> 'cancelada' THEN 1 ELSE 0 END) AS total_mes,
+                      AND estado NOT IN ('cancelada', 'inasistencia') THEN 1 ELSE 0 END) AS total_mes,
             SUM(CASE WHEN YEAR(inicio) = YEAR(CURDATE()) AND MONTH(inicio) = MONTH(CURDATE())
                       AND estado IN ('pendiente', 'confirmada', 'en_progreso') THEN 1 ELSE 0 END) AS pendientes_mes,
             SUM(CASE WHEN YEAR(inicio) = YEAR(CURDATE()) AND MONTH(inicio) = MONTH(CURDATE())
@@ -146,7 +146,7 @@ try {
         "SELECT DATE(inicio) AS fecha, COUNT(*) AS total
          FROM cita
          WHERE id_empleado = ?
-           AND estado <> 'cancelada'
+           AND estado NOT IN ('cancelada', 'inasistencia')
            AND DATE(inicio) BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 6 DAY)
          GROUP BY DATE(inicio)"
     );
@@ -192,7 +192,7 @@ try {
          INNER JOIN tipo_atencion ta ON ta.id_tipo_atencion = c.id_tipo_atencion
          WHERE c.id_empleado = ?
            AND DATE(c.inicio) = CURDATE()
-           AND c.estado <> 'cancelada'
+           AND c.estado NOT IN ('cancelada', 'inasistencia')
          ORDER BY c.inicio ASC"
     );
     mysqli_stmt_bind_param($stmtHoy, 'i', $idEmpleado);

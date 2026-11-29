@@ -30,9 +30,10 @@ try {
         ]);
     }
 
-    $notas = isset($entrada['notas_internas'])
+    $tieneNotasEnPayload = array_key_exists('notas_internas', $entrada) || array_key_exists('notas', $entrada);
+    $notas = array_key_exists('notas_internas', $entrada)
         ? trim((string) $entrada['notas_internas'])
-        : (isset($entrada['notas']) ? trim((string) $entrada['notas']) : '');
+        : (array_key_exists('notas', $entrada) ? trim((string) $entrada['notas']) : '');
 
     $marcarAtendida = filter_var(
         $entrada['marcar_atendida'] ?? ($entrada['atender'] ?? false),
@@ -96,14 +97,19 @@ try {
 
     $estadoAnterior = (string) $cita['estado'];
 
-    if ($estadoAnterior === 'cancelada') {
+    if (in_array($estadoAnterior, ['cancelada', 'inasistencia'], true)) {
         mysqli_rollback($conexion);
         cerrarBD($conexion);
         responderJson(409, [
             'exito' => false,
             'codigo' => 'CITA_CANCELADA',
-            'mensaje' => 'No es posible editar notas ni atender una cita cancelada.'
+            'mensaje' => 'No es posible editar notas ni atender una cita cancelada o con inasistencia.'
         ]);
+    }
+
+    // Si se marca como atendida sin enviar campo de notas en el payload, conservar las notas previas
+    if ($marcarAtendida && !$tieneNotasEnPayload) {
+        $notas = trim((string) ($cita['notas_internas'] ?? ''));
     }
 
     $estadoNuevo = $estadoAnterior;
