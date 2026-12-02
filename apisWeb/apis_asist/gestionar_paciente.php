@@ -1,16 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Alta y actualización de pacientes (Asistente / Administrador - POST)
- * Ruta: apisWeb/apis_asist/gestionar_paciente.php
- * Paridad funcional con Escritorio v1 (frmRegistrarPaciente / clsPaciente):
- *  - Datos personales + CURP (18 caracteres, único en persona)
- *  - Domicilio completo (calle, número, colonia, localidad, municipio de Hidalgo, C.P., referencia)
- *  - Alergias y notas médicas iniciales
- * Conexión: Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -23,9 +13,6 @@ try {
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));
 
-    // =========================================================================
-    // 1. CAMBIAR ESTADO DE PACIENTE (activo / inactivo)
-    // =========================================================================
     if ($accion === 'cambiar_estado') {
         $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
         $estadoNuevo = strtolower(trim((string) ($entrada['estado'] ?? '')));
@@ -64,9 +51,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 2. CREAR O ACTUALIZAR PACIENTE (persona + paciente + direccion)
-    // =========================================================================
     if ($accion !== 'guardar') {
         cerrarBD($conexion);
         responderJson(422, [
@@ -89,7 +73,6 @@ try {
     $notasMedicas = trim((string) ($entrada['notas_medicas'] ?? ''));
     $estado = strtolower(trim((string) ($entrada['estado'] ?? 'activo')));
 
-    // Datos de domicilio
     $calle = trim((string) ($entrada['calle'] ?? ''));
     $numero = trim((string) ($entrada['numero'] ?? ''));
     $colonia = trim((string) ($entrada['colonia'] ?? ''));
@@ -177,7 +160,6 @@ try {
         $idPersona = (int) $rowEx['id_persona'];
     }
 
-    // Validar unicidad de CURP en persona
     if ($curpDb !== null) {
         if ($idPersona !== null) {
             $stmtCurp = mysqli_prepare($conexion, "SELECT id_persona FROM persona WHERE curp = ? AND id_persona <> ? LIMIT 1");
@@ -201,7 +183,6 @@ try {
         }
     }
 
-    // Validar municipio si se envió
     if ($idMunicipio !== null) {
         $stmtMun = mysqli_prepare($conexion, "SELECT id_municipio FROM municipio WHERE id_municipio = ? LIMIT 1");
         mysqli_stmt_bind_param($stmtMun, 'i', $idMunicipio);
@@ -214,7 +195,7 @@ try {
     }
 
     if ($idPaciente !== null && $idPersona !== null) {
-        // ACTUALIZAR persona
+
         $stmtPer = mysqli_prepare(
             $conexion,
             "UPDATE persona
@@ -244,7 +225,6 @@ try {
         mysqli_stmt_execute($stmtPer);
         mysqli_stmt_close($stmtPer);
 
-        // ACTUALIZAR paciente
         $stmtPac = mysqli_prepare(
             $conexion,
             "UPDATE paciente
@@ -255,7 +235,6 @@ try {
         mysqli_stmt_execute($stmtPac);
         mysqli_stmt_close($stmtPac);
 
-        // ACTUALIZAR O INSERTAR dirección
         if ($tieneDomicilio) {
             $stmtDirSel = mysqli_prepare($conexion, "SELECT id_direccion FROM direccion WHERE id_persona = ? ORDER BY id_direccion DESC LIMIT 1");
             mysqli_stmt_bind_param($stmtDirSel, 'i', $idPersona);
@@ -298,7 +277,7 @@ try {
             'curp' => $curp
         ]);
     } else {
-        // INSERTAR nueva persona
+
         $stmtPer = mysqli_prepare(
             $conexion,
             "INSERT INTO persona
@@ -321,7 +300,6 @@ try {
         $nuevoIdPersona = (int) mysqli_insert_id($conexion);
         mysqli_stmt_close($stmtPer);
 
-        // INSERTAR nuevo paciente
         $stmtPac = mysqli_prepare(
             $conexion,
             "INSERT INTO paciente (id_persona, alergias, notas_medicas, estado)
@@ -332,7 +310,6 @@ try {
         $nuevoIdPaciente = (int) mysqli_insert_id($conexion);
         mysqli_stmt_close($stmtPac);
 
-        // INSERTAR dirección si se proporcionó
         if ($tieneDomicilio) {
             $stmtDir = mysqli_prepare(
                 $conexion,

@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API Portal: Aviso de privacidad / aviso legal (GET público, POST admin)
- * Ruta: apisWeb/portal/aviso.php
- * Métodos: GET, POST
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -29,7 +22,6 @@ try {
         ]);
     }
 
-    // POST: solo administrador autenticado
     $contexto = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'gestionar_contenido');
     $idUsuario = (int) $contexto['id_usuario'];
 

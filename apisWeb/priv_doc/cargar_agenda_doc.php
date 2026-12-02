@@ -1,15 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Mi agenda del médico
- * Ruta: apisWeb/priv_doc/cargar_agenda_doc.php
- * Método: GET
- * Soporta filtros por rango de fechas (fecha_desde / fecha_hasta), lapso rápido,
- * estado (incluyendo reagendada / inasistencia / cancelada) y detalle con CURP e historial.
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -23,9 +14,6 @@ try {
 
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
 
-    // =========================================================================
-    // MODO DETALLE DE CITA DEL MÉDICO (INCLUYE NOTAS INTERNAS, CURP E HISTORIAL)
-    // =========================================================================
     if ($idCita !== null) {
         $stmt = mysqli_prepare(
             $conexion,
@@ -78,7 +66,6 @@ try {
             ]);
         }
 
-        // Historial de cambios de la cita
         $stmtHist = mysqli_prepare(
             $conexion,
             "SELECT
@@ -156,9 +143,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // MODO LISTADO DE AGENDA DEL MÉDICO (RANGO DE FECHAS + LAPSO + ESTADO)
-    // =========================================================================
     $fechaDesde = isset($entrada['fecha_desde']) && trim((string) $entrada['fecha_desde']) !== ''
         ? trim((string) $entrada['fecha_desde'])
         : null;

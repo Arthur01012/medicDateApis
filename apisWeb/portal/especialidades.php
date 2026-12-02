@@ -1,17 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API Portal: Especialidades médicas, médicos publicados y horarios (GET público / admin, POST admin)
- * Ruta: apisWeb/portal/especialidades.php
- * Métodos: GET, POST
- * Regla de borrado:
- *  - Desactivar / Activar (baja lógica reversible: activo = 0 / 1)
- *  - Eliminación física (DELETE) permitida ÚNICAMENTE cuando no existen registros asociados
- *    en doctor_especialidad, tipo_atencion ni cita.
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -211,7 +200,6 @@ try {
             ]);
         }
 
-        // Modo público: solo activas
         $res = mysqli_query(
             $conexion,
             "SELECT id_especialidad, nombre, resumen
@@ -234,14 +222,10 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // POST: SOLO ADMINISTRADOR AUTENTICADO
-    // =========================================================================
     $contexto = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'gestionar_contenido');
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));
 
-    // 1. ACTIVAR / DESACTIVAR (BORRADO LÓGICO REVERSIBLE)
     if (in_array($accion, ['cambiar_estado', 'desactivar', 'activar'], true)) {
         $idEspecialidad = enteroPositivo($entrada['id_especialidad'] ?? null);
         if ($idEspecialidad === null) {
@@ -282,7 +266,6 @@ try {
         ]);
     }
 
-    // 2. ELIMINAR (SOLO FÍSICO SI CARECE DE REGISTROS ASOCIADOS; DE LO CONTRARIO DESACTIVA)
     if ($accion === 'eliminar') {
         $idEspecialidad = enteroPositivo($entrada['id_especialidad'] ?? null);
         if ($idEspecialidad === null) {
@@ -307,7 +290,7 @@ try {
         $conteos = obtenerConteosAsociadosEspecialidad($conexion, $idEspecialidad);
 
         if (!$conteos['puede_eliminar_fisico']) {
-            // Tiene registros asociados -> prohibido borrado físico; aplicar baja lógica segura
+
             $stmtDes = mysqli_prepare($conexion, "UPDATE especialidad SET activo = 0 WHERE id_especialidad = ?");
             mysqli_stmt_bind_param($stmtDes, 'i', $idEspecialidad);
             mysqli_stmt_execute($stmtDes);
@@ -334,7 +317,6 @@ try {
             ]);
         }
 
-        // Cero registros asociados -> eliminación física segura
         $stmtDel = mysqli_prepare($conexion, "DELETE FROM especialidad WHERE id_especialidad = ?");
         mysqli_stmt_bind_param($stmtDel, 'i', $idEspecialidad);
         mysqli_stmt_execute($stmtDel);
@@ -351,7 +333,6 @@ try {
         ]);
     }
 
-    // 3. GUARDAR (CREAR O EDITAR ESPECIALIDAD)
     $id = (int) ($entrada['id_especialidad'] ?? 0);
     $nombre = trim((string) ($entrada['nombre'] ?? ''));
     $resumen = trim((string) ($entrada['resumen'] ?? ''));

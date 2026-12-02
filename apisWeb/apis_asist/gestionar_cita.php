@@ -1,16 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Gestión de citas por Asistente / Administrador (SOLO ESCRITURA - POST)
- * Ruta: apisWeb/apis_asist/gestionar_cita.php
- * Acciones:
- *  - accion = 'cambiar_estado' (pendiente, confirmada, en_progreso, completada, cancelada, inasistencia)
- *  - accion = 'reagendar' (selección estricta por bloque definido igual que app móvil, libera atómicamente el bloque previo)
- *  - accion = 'crear' (registra cita desde espacio libre alineada al bloque de horario)
- * Conexión: Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -24,7 +14,7 @@ function verificarConflictoHorarioCita(
     string $fin,
     ?int $excluirIdCita = null
 ): ?string {
-    // 1. Verificar conflicto con bloqueos de horario
+
     $sqlBloq = "SELECT motivo FROM bloqueo_horario
                 WHERE inicio < ? AND fin > ?
                   AND (id_empleado = ? OR (? IS NOT NULL AND id_consultorio = ?))
@@ -38,7 +28,6 @@ function verificarConflictoHorarioCita(
         return 'El horario seleccionado coincide con un bloqueo: ' . ($bloq['motivo'] ?: 'Horario bloqueado') . '.';
     }
 
-    // 2. Verificar conflicto con otra cita activa del mismo médico, consultorio o paciente
     $sqlCita = "SELECT id_cita, id_empleado, id_paciente, id_consultorio
                 FROM cita
                 WHERE inicio < ? AND fin > ?
@@ -90,12 +79,6 @@ function verificarConflictoHorarioCita(
     return null;
 }
 
-/**
- * Valida que la fecha y hora correspondan exactamente a un bloque definido del horario_atencion
- * activo del médico (homologado con apisMovile/reservar_cita.php: bloques uniformes alineados al intervalo).
- *
- * @return array{intervalo: int, id_consultorio: int|null}|null
- */
 function resolverBloqueHorarioMedico(
     mysqli $conexion,
     int $idMedico,
@@ -213,9 +196,6 @@ try {
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? '')));
 
-    // =========================================================================
-    // 1. CAMBIAR ESTADO DE CITA
-    // =========================================================================
     if ($accion === 'cambiar_estado') {
         $idCita = enteroPositivo($entrada['id_cita'] ?? null);
         $estadoNuevo = strtolower(trim((string) ($entrada['estado'] ?? '')));
@@ -255,7 +235,6 @@ try {
 
         $estadoAnterior = (string) $cita['estado'];
 
-        // Si pasa de cancelada/inasistencia a un estado activo, verificar conflicto
         if (in_array($estadoAnterior, ['cancelada', 'inasistencia'], true)
             && in_array($estadoNuevo, ['pendiente', 'confirmada', 'en_progreso'], true)) {
             $conflicto = verificarConflictoHorarioCita(
@@ -278,7 +257,6 @@ try {
             }
         }
 
-        // Respetar CHECK chk_cita_cancelacion estrictamente
         if ($estadoNuevo === 'cancelada') {
             $motivoCanc = $observacion !== '' ? $observacion : 'Cancelada desde panel de recepción.';
             $stmtUpd = mysqli_prepare(
@@ -352,9 +330,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 2. REAGENDAR CITA (POR BLOQUE DEFINIDO HOMOLOGADO CON MÓVIL, ATÓMICO)
-    // =========================================================================
     if ($accion === 'reagendar') {
         $idCita = enteroPositivo($entrada['id_cita'] ?? null);
         $nuevaFecha = trim((string) ($entrada['fecha'] ?? ''));
@@ -432,14 +407,12 @@ try {
             ]);
         }
 
-        // Homologado con móvil: la cita ocupa exactamente 1 bloque uniforme ($bloque['intervalo'], p. ej. 30 min)
         $duracionBloque = (int) $bloque['intervalo'];
         $finObj = $inicioObj->modify('+' . $duracionBloque . ' minutes');
         $inicioNuevo = $inicioObj->format('Y-m-d H:i:s');
         $finNuevo = $finObj->format('Y-m-d H:i:s');
         $idConsFinal = $nuevoIdConsultorio ?? $bloque['id_consultorio'];
 
-        // Si el médico y el inicio son exactamente los mismos y ya está activa, evitar duplicar historial innecesario
         if (
             $idMedicoFinal === (int) $cita['id_empleado']
             && $inicioNuevo === (string) $cita['inicio']
@@ -478,7 +451,6 @@ try {
         $inicioAnterior = (string) $cita['inicio'];
         $motivoDb = $motivoReag !== '' ? $motivoReag : 'Reagendada desde agenda general por recepción.';
 
-        // UPDATE atómico sobre la misma fila: libera por completo el bloque anterior y ocupa únicamente [inicioNuevo, finNuevo)
         $stmtUpd = mysqli_prepare(
             $conexion,
             "UPDATE cita
@@ -547,9 +519,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 3. CREAR NUEVA CITA DESDE ESPACIO LIBRE (ASISTENTE)
-    // =========================================================================
     if ($accion === 'crear') {
         $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
         $idMedico = enteroPositivo($entrada['id_medico'] ?? ($entrada['id_empleado'] ?? null));

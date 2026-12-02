@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Mis pacientes del médico (lista con CURP, historial con acciones, notas médicas y alergias)
- * Ruta: apisWeb/priv_doc/cargar_pacientes.php
- * Métodos: GET, POST
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -40,9 +33,6 @@ try {
     $idUsuario = (int) $contexto['id_usuario'];
     $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
-    // =========================================================================
-    // POST: ACTUALIZAR ALERGIAS Y NOTAS MÉDICAS DE UN PACIENTE PROPIO
-    // =========================================================================
     if ($metodo === 'POST') {
         $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
         if ($idPaciente === null) {
@@ -54,7 +44,6 @@ try {
             ]);
         }
 
-        // Verificar que el paciente pertenezca a los atendidos/agendados del médico
         $stmtRel = mysqli_prepare(
             $conexion,
             "SELECT 1 FROM cita WHERE id_paciente = ? AND id_empleado = ? LIMIT 1"
@@ -122,9 +111,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // GET DETALLE + HISTORIAL DE UN PACIENTE CON ESTE MÉDICO
-    // =========================================================================
     $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
 
     if ($idPaciente !== null) {
@@ -173,7 +159,6 @@ try {
             ]);
         }
 
-        // Historial de citas de ese paciente con este médico (incluye notas_internas y reagendada)
         $stmtCitas = mysqli_prepare(
             $conexion,
             "SELECT
@@ -262,9 +247,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // GET LISTADO DE PACIENTES DEL MÉDICO CON BÚSQUEDA POR CURP O NOMBRE
-    // =========================================================================
     $busqueda = isset($entrada['busqueda']) ? trim((string) $entrada['busqueda']) : '';
 
     $condiciones = ['c.id_empleado = ?'];

@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API Portal: Preguntas frecuentes (GET público / admin, POST admin)
- * Ruta: apisWeb/portal/faq.php
- * Métodos: GET, POST
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -64,7 +57,6 @@ try {
         responderJson(200, ['exito' => true, 'preguntas' => $preguntas]);
     }
 
-    // POST: solo administrador autenticado
     $contexto = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'gestionar_contenido');
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));

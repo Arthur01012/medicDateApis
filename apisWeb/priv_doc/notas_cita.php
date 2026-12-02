@@ -1,17 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Atención de citas del médico (POST)
- * Ruta: apisWeb/priv_doc/notas_cita.php
- * Acciones soportadas:
- *  - accion = 'guardar_notas' (por defecto)
- *  - accion = 'marcar_atendida' (o marcar_atendida=true) -> completada
- *  - accion = 'cancelar' -> cancelada (con fecha_cancelacion=NOW() y notificación al paciente)
- *  - accion = 'inasistencia' -> inasistencia (no asistió)
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -100,7 +89,6 @@ try {
 
     mysqli_begin_transaction($conexion);
 
-    // Bloquear fila de la cita para actualización atómica
     $stmt = mysqli_prepare(
         $conexion,
         "SELECT
@@ -154,7 +142,6 @@ try {
 
     $estadoAnterior = (string) $cita['estado'];
 
-    // Validar reglas por acción
     if ($accion === 'guardar_notas' || $accion === 'marcar_atendida') {
         if (in_array($estadoAnterior, ['cancelada', 'inasistencia'], true)) {
             mysqli_rollback($conexion);
@@ -261,7 +248,7 @@ try {
 
         $mensajeResp = 'Cita marcada como cancelada correctamente.';
     } else {
-        // accion === 'inasistencia'
+
         if ($estadoAnterior === 'completada') {
             mysqli_rollback($conexion);
             cerrarBD($conexion);
@@ -280,7 +267,6 @@ try {
         $notas = $tieneNotasEnPayload ? $notas : trim((string) ($cita['notas_internas'] ?? ''));
         $notasDb = $notas !== '' ? $notas : null;
 
-        // Respetar CHECK chk_cita_cancelacion (fecha_cancelacion debe ser NULL cuando estado <> 'cancelada')
         $stmtUpd = mysqli_prepare(
             $conexion,
             "UPDATE cita
@@ -298,7 +284,6 @@ try {
         $mensajeResp = 'Cita marcada como inasistencia (no asistió).';
     }
 
-    // Insertar registro en historial_cita
     $stmtHist = mysqli_prepare(
         $conexion,
         "INSERT INTO historial_cita (id_cita, id_usuario, estado_anterior, estado_nuevo, accion, observacion)

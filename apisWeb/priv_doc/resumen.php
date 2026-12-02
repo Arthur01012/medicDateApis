@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Resumen del médico
- * Ruta: apisWeb/priv_doc/resumen.php
- * Método: GET
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -19,7 +12,6 @@ try {
     $contexto = validarUsuarioPorRol($conexion, ['medico'], $entrada, 'ver_resumen_medico');
     $idEmpleado = (int) $contexto['id_empleado'];
 
-    // 1. Perfil y especialidades del médico
     $stmtPerfil = mysqli_prepare(
         $conexion,
         "SELECT
@@ -43,7 +35,6 @@ try {
     $perfil = mysqli_fetch_assoc($resPerfil);
     mysqli_stmt_close($stmtPerfil);
 
-    // Horarios de atención del médico
     $stmtHor = mysqli_prepare(
         $conexion,
         "SELECT DISTINCT
@@ -72,7 +63,6 @@ try {
     }
     mysqli_stmt_close($stmtHor);
 
-    // Bloqueos activos o próximos del médico
     $stmtBloq = mysqli_prepare(
         $conexion,
         "SELECT COUNT(*) AS total
@@ -85,7 +75,6 @@ try {
     mysqli_stmt_close($stmtBloq);
     $bloqueosVigentes = (int) ($bloqRow['total'] ?? 0);
 
-    // 2. Métricas del médico (solo sus propias citas)
     $stmtMetricas = mysqli_prepare(
         $conexion,
         "SELECT
@@ -110,7 +99,6 @@ try {
     $metricas = mysqli_fetch_assoc($resMetricas) ?: [];
     mysqli_stmt_close($stmtMetricas);
 
-    // 3. Próxima cita por atender (desde hoy en adelante)
     $stmtSig = mysqli_prepare(
         $conexion,
         "SELECT
@@ -159,7 +147,6 @@ try {
         ];
     }
 
-    // 4. Gráfica de los próximos 7 días
     $stmtGraf = mysqli_prepare(
         $conexion,
         "SELECT DATE(inicio) AS fecha, COUNT(*) AS total
@@ -192,7 +179,6 @@ try {
         ];
     }
 
-    // 5. Agenda de hoy
     $stmtHoy = mysqli_prepare(
         $conexion,
         "SELECT

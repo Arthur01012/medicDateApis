@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API Portal: Reseñas de pacientes (GET público / admin, POST admin)
- * Ruta: apisWeb/portal/resenas.php
- * Métodos: GET, POST
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -62,7 +55,6 @@ try {
             responderJson(200, ['exito' => true, 'resenas' => $resenas]);
         }
 
-        // Modo público: últimas 3 reseñas publicadas
         $limite = enteroPositivo($entrada['limite'] ?? 3) ?? 3;
         $limite = min(20, max(1, $limite));
         $stmt = mysqli_prepare(
@@ -86,7 +78,6 @@ try {
         responderJson(200, ['exito' => true, 'resenas' => $resenas]);
     }
 
-    // POST: solo administrador autenticado
     $contexto = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'gestionar_contenido');
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));

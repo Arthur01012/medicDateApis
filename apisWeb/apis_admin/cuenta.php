@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Configuración de cuenta del administrador (contraseña y pregunta secreta)
- * Ruta: apisWeb/apis_admin/cuenta.php
- * Métodos: GET, POST
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -21,7 +14,6 @@ try {
     $idUsuario = (int) $usuario['id_usuario'];
     $idSesionActual = (int) $usuario['id_sesion'];
 
-    // GET: lista de preguntas y la que tiene el usuario
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
         $resultado = mysqli_query($conexion, "SELECT id_pregunta_secreta, texto FROM pregunta_secreta WHERE activo = 1 ORDER BY id_pregunta_secreta ASC");
         $preguntas = $resultado ? mysqli_fetch_all($resultado, MYSQLI_ASSOC) : [];
@@ -44,7 +36,6 @@ try {
         ]);
     }
 
-    // POST: las dos acciones piden la contraseña actual
     $accion = strtolower(trim((string) ($entrada['accion'] ?? '')));
     $claveActual = (string) ($entrada['clave_actual'] ?? '');
 
@@ -83,7 +74,6 @@ try {
         ]);
     }
 
-    // Cambiar contraseña
     if ($accion === 'clave') {
         $claveNueva = (string) ($entrada['clave_nueva'] ?? '');
 
@@ -106,7 +96,6 @@ try {
         mysqli_stmt_execute($stmtUpd);
         mysqli_stmt_close($stmtUpd);
 
-        // Revocar todas las demás sesiones activas, conservando la sesión actual
         $stmtRev = mysqli_prepare(
             $conexion,
             "UPDATE sesion_usuario
@@ -139,7 +128,6 @@ try {
         ]);
     }
 
-    // Cambiar pregunta secreta
     $idPregunta = enteroPositivo($entrada['id_pregunta'] ?? null);
     $respuesta = trim((string) ($entrada['respuesta'] ?? ''));
 
@@ -152,7 +140,6 @@ try {
         ]);
     }
 
-    // Verificar que la pregunta secreta exista y esté activa
     $stmtVerPreg = mysqli_prepare(
         $conexion,
         "SELECT id_pregunta_secreta FROM pregunta_secreta WHERE id_pregunta_secreta = ? AND activo = 1 LIMIT 1"
@@ -172,7 +159,6 @@ try {
         ]);
     }
 
-    // Minúsculas y sin acentos
     $respuestaNorm = mb_strtolower($respuesta, 'UTF-8');
     $respuestaNorm = strtr($respuestaNorm, [
         'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u',

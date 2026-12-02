@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Resumen general del panel de administración
- * Ruta: apisWeb/apis_admin/panel.php
- * Método: GET
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -18,7 +11,6 @@ try {
 
     validarUsuarioPorRol($conexion, ['administrador'], $entrada);
 
-    // Totales del panel (uniendo rol por nombre)
     $resultadoTotales = mysqli_query(
         $conexion,
         "SELECT
@@ -50,7 +42,6 @@ try {
         'usuarios' => (int) ($totalesFila['usuarios'] ?? 0),
     ];
 
-    // Los 5 médicos con más citas (compatible con ONLY_FULL_GROUP_BY)
     $resultadoMedicos = mysqli_query(
         $conexion,
         "SELECT CONCAT_WS(' ', p.nombres, p.apellido_paterno) AS nombre, COUNT(*) AS total

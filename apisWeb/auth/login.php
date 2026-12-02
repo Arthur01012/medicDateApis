@@ -1,14 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Autenticación del personal (Administrador, Médico, Asistente)
- * Ruta: apisWeb/auth/login.php
- * Método: POST
- * Utiliza conexión procedimental MySQLi y verifica que el usuario tenga
- * estrictamente un rol de personal autorizado (administrador, medico o asistente).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -59,7 +51,6 @@ try {
     $usuario = mysqli_fetch_assoc($res);
     mysqli_stmt_close($stmt);
 
-    // Verificar límite de 5 intentos fallidos en los últimos 15 minutos desde el último login exitoso
     $desdeVentana = '1970-01-01 00:00:00';
     if ($usuario) {
         $idUsuarioCheck = (int) $usuario['id_usuario'];
@@ -147,7 +138,6 @@ try {
         ]);
     }
 
-    // Obtener roles del usuario
     $stmtRoles = mysqli_prepare(
         $conexion,
         "SELECT LOWER(TRIM(r.nombre)) AS nombre_rol
@@ -165,7 +155,6 @@ try {
     }
     mysqli_stmt_close($stmtRoles);
 
-    // Verificar que tenga al menos un rol de personal (administrador, medico, asistente)
     $rolesAutorizados = array_values(array_intersect($roles, ROLES_PERSONAL_AUTORIZADO));
     if (count($rolesAutorizados) === 0) {
         registrarAuditoria(
@@ -186,7 +175,6 @@ try {
         ]);
     }
 
-    // Verificar estado de empleado si la cuenta está vinculada a uno
     $idEmpleado = $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null;
     if ($idEmpleado !== null && isset($usuario['estado_empleado']) && $usuario['estado_empleado'] !== 'activo') {
         registrarAuditoria(
@@ -207,10 +195,8 @@ try {
         ]);
     }
 
-    // Determinar rol principal por jerarquía
     $rolPrincipal = determinarRolPrincipal($rolesAutorizados);
 
-    // Crear sesión en sesion_usuario y actualizar ultimo_acceso (sin silenciar errores)
     $token = bin2hex(random_bytes(32));
     $tokenHash = hash('sha256', $token);
     $duracionHoras = 12;

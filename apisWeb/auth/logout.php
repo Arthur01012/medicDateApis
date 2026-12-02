@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Cierre de sesión y revocación de token en base de datos
- * Ruta: apisWeb/auth/logout.php
- * Método: POST
- * Conexión: Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);

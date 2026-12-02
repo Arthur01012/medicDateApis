@@ -6,7 +6,6 @@ inicializarApiWeb(['GET', 'POST']);
 $conexion = conectarBD();
 $entrada  = leerEntradaApi();
 
-// Portal público: solo los activos, sin sesión
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($entrada['modo'] ?? '') === 'publico') {
     $resultado = mysqli_query($conexion, "SELECT * FROM hero_slide WHERE activo = 1 ORDER BY orden ASC");
     $slides = mysqli_fetch_all($resultado, MYSQLI_ASSOC);
@@ -15,13 +14,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($entrada['modo'] ?? '') === 'public
     responderJson(200, ['exito' => true, 'slides' => $slides]);
 }
 
-// Todo lo demás es solo para el administrador
 validarUsuarioPorRol($conexion, ['administrador']);
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $idSlide = (int) ($entrada['id_slide'] ?? 0);
 
-    // Un solo slide (para editar o eliminar)
     if ($idSlide > 0) {
         $stmt = mysqli_prepare($conexion, "SELECT * FROM hero_slide WHERE id_slide = ?");
         mysqli_stmt_bind_param($stmt, 'i', $idSlide);
@@ -32,7 +29,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         responderJson(200, ['exito' => true, 'slide' => $slide]);
     }
 
-    // Todos
     $resultado = mysqli_query($conexion, "SELECT * FROM hero_slide ORDER BY orden ASC");
     $slides = mysqli_fetch_all($resultado, MYSQLI_ASSOC);
 
@@ -43,7 +39,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 $accion  = $entrada['accion'] ?? '';
 $idSlide = (int) ($entrada['id_slide'] ?? 0);
 
-// Agregar o editar
 if ($accion === 'guardar') {
     $titulo     = trim((string) ($entrada['titulo'] ?? ''));
     $texto      = trim((string) ($entrada['texto'] ?? ''));
@@ -87,7 +82,6 @@ if ($accion === 'guardar') {
     responderJson(200, ['exito' => true, 'mensaje' => 'La imagen se guardó.']);
 }
 
-// Eliminar
 if ($accion === 'eliminar') {
     $stmt = mysqli_prepare($conexion, "DELETE FROM hero_slide WHERE id_slide = ?");
     mysqli_stmt_bind_param($stmt, 'i', $idSlide);

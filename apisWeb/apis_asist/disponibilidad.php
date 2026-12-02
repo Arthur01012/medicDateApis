@@ -1,17 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Disponibilidad detallada de horarios por médico y fecha (GET)
- * Ruta: apisWeb/apis_asist/disponibilidad.php
- * Roles permitidos: asistente, administrador y medico (el médico solo consulta su propio id_empleado).
- * Devuelve todos los espacios de la jornada del médico en una fecha:
- *  - disponible (espacio libre para agendar o reagendar)
- *  - ocupado (incluye información de la cita y del paciente, + indicador reagendada)
- *  - bloqueado (incluye motivo del bloqueo de horario)
- * Conexión: Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -52,7 +41,6 @@ try {
         ]);
     }
 
-    // 1. Datos del médico
     $stmtMed = mysqli_prepare(
         $conexion,
         "SELECT
@@ -83,11 +71,10 @@ try {
     }
 
     $fechaObj = DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
-    $diaSemana = (int) $fechaObj->format('N'); // 1=Lun .. 7=Dom
+    $diaSemana = (int) $fechaObj->format('N');
     $inicioDia = $fecha . ' 00:00:00';
     $finDia = $fechaObj->modify('+1 day')->format('Y-m-d') . ' 00:00:00';
 
-    // 2. Horarios regulares del médico ese día
     $stmtHor = mysqli_prepare(
         $conexion,
         "SELECT
@@ -121,7 +108,6 @@ try {
     }
     mysqli_stmt_close($stmtHor);
 
-    // Días de atención activos del médico (ISO-8601: 1=Lun .. 7=Dom)
     $stmtDias = mysqli_prepare(
         $conexion,
         "SELECT DISTINCT h.dia_semana
@@ -142,8 +128,6 @@ try {
     }
     mysqli_stmt_close($stmtDias);
 
-    // 3. Citas del día (del médico o en alguno de sus consultorios asignados)
-    // Solo estados que efectivamente ocupan el bloque (cancelada e inasistencia dejan libre el horario)
     $stmtCitas = mysqli_prepare(
         $conexion,
         "SELECT
@@ -189,7 +173,6 @@ try {
     }
     mysqli_stmt_close($stmtCitas);
 
-    // 4. Bloqueos de horario que intersectan esta fecha
     $stmtBloq = mysqli_prepare(
         $conexion,
         "SELECT
@@ -213,7 +196,6 @@ try {
     mysqli_stmt_close($stmtBloq);
     cerrarBD($conexion);
 
-    // 5. Construir cuadrícula ordenada de espacios (disponible / ocupado / bloqueado)
     $espacios = [];
     $vistos = [];
     $contDisponibles = 0;
@@ -245,7 +227,6 @@ try {
             if (!isset($vistos[$clave])) {
                 $vistos[$clave] = true;
 
-                // Revisar si alguna cita ocupa este espacio (priorizando las del propio médico)
                 $citaEncontrada = null;
                 $ocupadoOtroMedicoCons = false;
                 foreach ($citasDia as $c) {
@@ -260,7 +241,6 @@ try {
                     }
                 }
 
-                // Revisar si algún bloqueo afecta este espacio
                 $bloqueoEncontrado = null;
                 foreach ($bloqueosDia as $b) {
                     if ($b['inicio'] < $finStr && $b['fin'] > $inicioStr) {

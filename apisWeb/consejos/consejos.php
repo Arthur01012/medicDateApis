@@ -1,21 +1,13 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Consulta de Consejos de salud, noticias y publicaciones dinámicas (SOLO LECTURA - GET)
- * Ruta: apisWeb/consejos/consejos.php
- * Método: GET
- * Tablas: contenido_informativo, tipo_publicacion
- * Conexión: Procedimental (mysqli_*) con verificación de permisos en modo=admin.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
 
 function sincronizarVigenciaPublicaciones(mysqli $conexion): void
 {
-    // 1. Publicar automáticamente las programadas cuya fecha de publicación ya llegó y no han vencido
+
     @mysqli_query(
         $conexion,
         "UPDATE contenido_informativo
@@ -26,7 +18,6 @@ function sincronizarVigenciaPublicaciones(mysqli $conexion): void
            AND (fecha_baja IS NULL OR fecha_baja > NOW())"
     );
 
-    // 2. Dar de baja automáticamente las publicaciones cuya fecha_baja ya se cumplió
     @mysqli_query(
         $conexion,
         "UPDATE contenido_informativo
@@ -147,13 +138,11 @@ try {
         $usuarioAdmin = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'ver_contenido_admin');
     }
 
-    // Actualizar automáticamente publicaciones programadas y dadas de baja por fecha
     sincronizarVigenciaPublicaciones($conexion);
 
     $tiposPublicacion = obtenerTiposPublicacion($conexion, false);
     $tiposPublicacionTodos = $modo === 'admin' ? obtenerTiposPublicacion($conexion, true) : $tiposPublicacion;
 
-    // 1. Consulta de detalle individual (?id_contenido=X)
     if ($idContenido !== null) {
         $condicionVigencia = $modo === 'admin'
             ? ''
@@ -211,7 +200,6 @@ try {
         responderJson(200, $respDetalle);
     }
 
-    // 2. Consulta de listado (público o administrador)
     $condiciones = ['1 = 1'];
     $tiposSql = '';
     $parametros = [];

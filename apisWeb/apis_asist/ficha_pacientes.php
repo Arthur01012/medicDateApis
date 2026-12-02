@@ -1,14 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Pacientes y ficha completa para Asistente / Administrador (GET)
- * Ruta: apisWeb/apis_asist/ficha_pacientes.php
- * Soporta visualización/búsqueda por CURP, datos generales tipo Escritorio v1,
- * domicilio (municipio de Hidalgo), alergias, notas médicas e historial de citas.
- * Conexión: Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -66,9 +58,6 @@ try {
 
     $idPaciente = enteroPositivo($entrada['id_paciente'] ?? null);
 
-    // =========================================================================
-    // MODO FICHA INDIVIDUAL DEL PACIENTE (DATOS COMPLETOS + HISTORIAL DE CITAS)
-    // =========================================================================
     if ($idPaciente !== null) {
         $stmt = mysqli_prepare(
             $conexion,
@@ -123,7 +112,6 @@ try {
             ]);
         }
 
-        // Citas del paciente SIN notas_internas (privacidad clínica)
         $stmtCitas = mysqli_prepare(
             $conexion,
             "SELECT
@@ -237,9 +225,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // MODO LISTADO DE PACIENTES CON BÚSQUEDA POR CURP, NOMBRE, MUNICIPIO O TEL.
-    // =========================================================================
     $busqueda = isset($entrada['busqueda']) ? trim((string) $entrada['busqueda']) : '';
     $estadoFiltro = isset($entrada['estado']) ? strtolower(trim((string) $entrada['estado'])) : 'activo';
 

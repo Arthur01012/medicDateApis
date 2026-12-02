@@ -1,18 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Gestión de Consejos de salud, noticias y tipos de publicación (SOLO ESCRITURA - POST)
- * Ruta: apisWeb/consejos/gestionar_consejos.php
- * Método: POST
- * Acciones:
- *  - accion = 'guardar' (alta/edición con tipo dinámico, imagen, publicación programada y fecha de baja)
- *  - accion = 'eliminar' (baja definitiva de publicación)
- *  - accion = 'crear_tipo' (alta de tipo de publicación en tipo_publicacion)
- *  - accion = 'eliminar_tipo' (desactivación/eliminación de tipo de publicación)
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'administrador'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -47,7 +35,6 @@ function normalizarFechaHoraApi(?string $cruda, bool $finDeDiaSiSoloFecha = fals
     }
     $v = str_replace('T', ' ', $v);
 
-    // YYYY-MM-DD
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) === 1) {
         $dt = DateTimeImmutable::createFromFormat('!Y-m-d', $v);
         if (!$dt || $dt->format('Y-m-d') !== $v) {
@@ -56,7 +43,6 @@ function normalizarFechaHoraApi(?string $cruda, bool $finDeDiaSiSoloFecha = fals
         return $v . ($finDeDiaSiSoloFecha ? ' 23:59:59' : ' 00:00:00');
     }
 
-    // YYYY-MM-DD HH:MM
     if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $v) === 1) {
         $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $v);
         if (!$dt || $dt->format('Y-m-d H:i') !== $v) {
@@ -65,7 +51,6 @@ function normalizarFechaHoraApi(?string $cruda, bool $finDeDiaSiSoloFecha = fals
         return $v . ':00';
     }
 
-    // YYYY-MM-DD HH:MM:SS
     if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $v) === 1) {
         $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $v);
         if (!$dt || $dt->format('Y-m-d H:i:s') !== $v) {
@@ -97,9 +82,6 @@ try {
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));
 
-    // =========================================================================
-    // 1. CREAR TIPO DE PUBLICACIÓN DINÁMICO
-    // =========================================================================
     if ($accion === 'crear_tipo') {
         $nombreTipo = trim((string) ($entrada['nombre'] ?? ($entrada['nombre_tipo'] ?? '')));
         $colorBadge = strtolower(trim((string) ($entrada['color_badge'] ?? 'azul')));
@@ -118,7 +100,6 @@ try {
 
         $slugTipo = generarSlugTexto($nombreTipo, false);
 
-        // Verificar si ya existe (si estaba inactivo, reactivarlo)
         $stmtBus = mysqli_prepare(
             $conexion,
             "SELECT id_tipo_publicacion, activo FROM tipo_publicacion WHERE slug = ? OR LOWER(nombre) = LOWER(?) LIMIT 1"
@@ -186,9 +167,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 2. ELIMINAR / DESACTIVAR TIPO DE PUBLICACIÓN
-    // =========================================================================
     if ($accion === 'eliminar_tipo') {
         $idTipo = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
         if ($idTipo === null) {
@@ -215,7 +193,6 @@ try {
             ]);
         }
 
-        // Baja lógica para no romper publicaciones históricas
         $stmtUpd = mysqli_prepare($conexion, "UPDATE tipo_publicacion SET activo = 0 WHERE id_tipo_publicacion = ?");
         mysqli_stmt_bind_param($stmtUpd, 'i', $idTipo);
         mysqli_stmt_execute($stmtUpd);
@@ -230,9 +207,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 2.B REACTIVAR TIPO DE PUBLICACIÓN PREVIAMENTE DESACTIVADO
-    // =========================================================================
     if ($accion === 'activar_tipo') {
         $idTipo = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
         if ($idTipo === null) {
@@ -273,9 +247,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 3. ELIMINAR PUBLICACIÓN
-    // =========================================================================
     if ($accion === 'eliminar') {
         $idContenido = enteroPositivo($entrada['id_contenido'] ?? ($entrada['id'] ?? null));
         if ($idContenido === null) {
@@ -320,9 +291,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // 4. GUARDAR (AGREGAR O EDITAR PUBLICACIÓN)
-    // =========================================================================
     $idContenido = enteroPositivo($entrada['id_contenido'] ?? ($entrada['id'] ?? null));
     $idTipoPublicacion = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
     $tipoRaw = strtolower(trim((string) ($entrada['tipo'] ?? '')));
@@ -337,7 +305,6 @@ try {
     $fechaPubRaw = trim((string) ($entrada['fecha_publicacion'] ?? ($entrada['fecha'] ?? '')));
     $fechaBajaRaw = trim((string) ($entrada['fecha_baja'] ?? ''));
 
-    // Resolver tipo de publicación desde tabla tipo_publicacion
     $tipoFila = null;
     if ($idTipoPublicacion !== null) {
         $stmtTp = mysqli_prepare($conexion, "SELECT id_tipo_publicacion, slug, nombre FROM tipo_publicacion WHERE id_tipo_publicacion = ? LIMIT 1");
@@ -429,7 +396,6 @@ try {
         }
     }
 
-    // Calcular estado según publicación activa y ventana de fechas (con tolerancia de 90s para publicación inmediata sin latencia)
     $publicada = filter_var($entrada['publicada'] ?? true, FILTER_VALIDATE_BOOLEAN);
     $ahoraRes = mysqli_query($conexion, "SELECT NOW() AS ahora");
     $ahoraFila = $ahoraRes ? mysqli_fetch_assoc($ahoraRes) : null;
@@ -471,7 +437,6 @@ try {
             ]);
         }
 
-        // Si no se marcó quitar_imagen y no se envió una nueva ruta, conservar siempre la imagen previa almacenada
         if (!$quitarImagen && $imagenDb === null && !empty($filaExistente['imagen_ruta'])) {
             $imagenDb = ltrim(trim((string) $filaExistente['imagen_ruta']), '/');
         }

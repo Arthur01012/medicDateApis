@@ -1,17 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Configuración de horarios regulares y bloqueos de horario del Médico
- * Ruta: apisWeb/priv_doc/gestionar_horarios.php
- * Métodos:
- *  - GET: Devuelve horario_atencion, bloqueo_horario y catálogo de consultorios activos del médico.
- *  - POST:
- *      * accion = 'guardar_horario' | 'eliminar_horario'
- *      * accion = 'guardar_bloqueo' | 'eliminar_bloqueo' (incluye alerta RN17 de citas afectadas)
- * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET', 'POST']);
@@ -57,11 +46,8 @@ try {
     $idUsuario = (int) $contexto['id_usuario'];
     $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
-    // =========================================================================
-    // GET: LISTAR HORARIOS REGULARES, BLOQUEOS Y CONSULTORIOS
-    // =========================================================================
     if ($metodo === 'GET') {
-        // 1. Horarios de atención
+
         $stmtHor = mysqli_prepare(
             $conexion,
             "SELECT
@@ -105,7 +91,6 @@ try {
         }
         mysqli_stmt_close($stmtHor);
 
-        // 2. Bloqueos de horario
         $stmtBloq = mysqli_prepare(
             $conexion,
             "SELECT
@@ -142,7 +127,6 @@ try {
         }
         mysqli_stmt_close($stmtBloq);
 
-        // 3. Catálogo de consultorios activos
         $resCons = mysqli_query(
             $conexion,
             "SELECT id_consultorio, codigo, nombre
@@ -176,12 +160,8 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // POST: CREAR / EDITAR / ELIMINAR HORARIOS Y BLOQUEOS PROPIOS
-    // =========================================================================
     $accion = strtolower(trim((string) ($entrada['accion'] ?? '')));
 
-    // --- A) GUARDAR HORARIO REGULAR ---
     if ($accion === 'guardar_horario') {
         $idHorario = enteroPositivo($entrada['id_horario'] ?? null);
         $diaSemana = enteroPositivo($entrada['dia_semana'] ?? null);
@@ -236,7 +216,6 @@ try {
             $vigHastaDb = $vigenciaHasta;
         }
 
-        // Verificar traslape con otro horario activo del mismo médico en el mismo día
         if ($activo === 1) {
             $sqlSolape = "SELECT id_horario FROM horario_atencion
                           WHERE id_empleado = ? AND dia_semana = ? AND activo = 1
@@ -262,7 +241,6 @@ try {
                 ]);
             }
 
-            // Verificar conflicto de consultorio con otro médico el mismo día
             if ($idConsultorio !== null) {
                 $stmtConsConf = mysqli_prepare(
                     $conexion,
@@ -331,7 +309,6 @@ try {
         }
     }
 
-    // --- B) ELIMINAR HORARIO REGULAR ---
     if ($accion === 'eliminar_horario') {
         $idHorario = enteroPositivo($entrada['id_horario'] ?? null);
         if ($idHorario === null) {
@@ -367,13 +344,12 @@ try {
         ]);
     }
 
-    // --- C) GUARDAR BLOQUEO DE HORARIO (EXCLUSIVAMENTE AGENDA PERSONAL DEL MÉDICO AUTENTICADO) ---
     if ($accion === 'guardar_bloqueo') {
         $idBloqueo = enteroPositivo($entrada['id_bloqueo'] ?? null);
         $inicio = normalizarFechaHoraBloqueo((string) ($entrada['inicio'] ?? ''));
         $fin = normalizarFechaHoraBloqueo((string) ($entrada['fin'] ?? ''));
         $motivo = trim((string) ($entrada['motivo'] ?? ''));
-        // Restricción de negocio: el médico bloquea únicamente su agenda personal (nunca consultorios compartidos)
+
         $idConsultorio = null;
 
         if ($inicio === null || $fin === null || $motivo === '') {
@@ -394,7 +370,6 @@ try {
             ]);
         }
 
-        // Regla RN17: detectar citas activas existentes dentro del rango bloqueado
         $stmtAfect = mysqli_prepare(
             $conexion,
             "SELECT COUNT(*) AS total
@@ -460,7 +435,6 @@ try {
         }
     }
 
-    // --- D) ELIMINAR BLOQUEO DE HORARIO ---
     if ($accion === 'eliminar_bloqueo') {
         $idBloqueo = enteroPositivo($entrada['id_bloqueo'] ?? null);
         if ($idBloqueo === null) {

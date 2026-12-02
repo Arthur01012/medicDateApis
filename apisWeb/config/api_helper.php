@@ -5,10 +5,6 @@ date_default_timezone_set('America/Mexico_City');
 
 require_once __DIR__ . '/conexion.php';
 
-/**
- * Sincroniza la zona horaria de la sesión MySQL con America/Mexico_City
- * para que NOW() y CURDATE() coincidan exactamente con PHP.
- */
 function sincronizarZonaHorariaBD(mysqli $conexion): void
 {
     static $offsetSql = null;
@@ -24,21 +20,12 @@ function sincronizarZonaHorariaBD(mysqli $conexion): void
     @mysqli_query($conexion, "SET time_zone = '" . $offsetSql . "'");
 }
 
-/**
- * Roles autorizados para acceder a los módulos privados del sistema web.
- */
 const ROLES_PERSONAL_AUTORIZADO = ['administrador', 'medico', 'asistente'];
 
-/**
- * Orígenes CORS permitidos por defecto en producción.
- */
 const ORIGENES_CORS_PERMITIDOS = [
     'https://medicdate.innego.net',
 ];
 
-/**
- * Determina si la API se ejecuta en entorno local de desarrollo o CLI.
- */
 function esEntornoLocalApi(): bool
 {
     $allowLocal = getenv('MEDICDATE_ALLOW_LOCAL_CORS');
@@ -63,9 +50,6 @@ function esEntornoLocalApi(): bool
     return in_array($hostSinPuerto, ['localhost', '127.0.0.1', '::1'], true);
 }
 
-/**
- * Determina si el encabezado Origin está autorizado para CORS.
- */
 function origenCorsPermitido(string $origen): bool
 {
     $origenLimpio = rtrim(trim($origen), '/');
@@ -87,7 +71,6 @@ function origenCorsPermitido(string $origen): bool
         return true;
     }
 
-    // Permitir localhost / 127.0.0.1 solo en entorno local de desarrollo / CLI
     if (esEntornoLocalApi() && preg_match('#^https?://(localhost|127\.0\.0\.1)(:\d{1,5})?$#i', $origenLimpio)) {
         return true;
     }
@@ -95,9 +78,6 @@ function origenCorsPermitido(string $origen): bool
     return false;
 }
 
-/**
- * Configura encabezados estándar JSON, CORS restringido y no-cache para las APIs web.
- */
 function inicializarApiWeb(array $metodosPermitidos = ['GET']): void
 {
     $metodos = array_unique(array_merge($metodosPermitidos, ['OPTIONS']));
@@ -132,9 +112,6 @@ function inicializarApiWeb(array $metodosPermitidos = ['GET']): void
     }
 }
 
-/**
- * Envía una respuesta JSON y termina la ejecución.
- */
 function responderJson(int $codigoHttp, array $payload): void
 {
     http_response_code($codigoHttp);
@@ -142,9 +119,6 @@ function responderJson(int $codigoHttp, array $payload): void
     exit;
 }
 
-/**
- * Lee parámetros JSON del cuerpo o de $_POST / $_GET.
- */
 function leerEntradaApi(): array
 {
     $metodo = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -168,9 +142,6 @@ function leerEntradaApi(): array
     return array_merge($_GET, $_POST);
 }
 
-/**
- * Convierte un valor a entero positivo o null.
- */
 function enteroPositivo($valor): ?int
 {
     if ($valor === null || $valor === '') {
@@ -180,9 +151,6 @@ function enteroPositivo($valor): ?int
     return $id === false ? null : (int) $id;
 }
 
-/**
- * Valida una fecha en formato YYYY-MM-DD.
- */
 function esFechaValida(?string $fecha): bool
 {
     if ($fecha === null || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha)) {
@@ -192,9 +160,6 @@ function esFechaValida(?string $fecha): bool
     return checkdate($mes, $dia, $anio);
 }
 
-/**
- * Determina el rol principal del personal por jerarquía.
- */
 function determinarRolPrincipal(array $rolesAutorizados): string
 {
     if (in_array('administrador', $rolesAutorizados, true)) {
@@ -209,11 +174,6 @@ function determinarRolPrincipal(array $rolesAutorizados): string
     return $rolesAutorizados[0] ?? '';
 }
 
-/**
- * Extrae el token de sesión exclusivamente desde encabezados autorizados
- * (Authorization: Bearer, X-Session-Token) o cookie HttpOnly.
- * Nunca acepta tokens por query string ni parámetros de entrada.
- */
 function obtenerTokenSesion(array $entrada = []): ?string
 {
     $auth = $_SERVER['HTTP_AUTHORIZATION']
@@ -259,11 +219,6 @@ function obtenerTokenSesion(array $entrada = []): ?string
     return null;
 }
 
-/**
- * Verifica de manera procedimental la identidad del usuario mediante token de sesión activo,
- * su estado vigente, que pertenezca exclusivamente al personal autorizado
- * (administrador, medico o asistente) y que cuente con el rol y permiso requerido.
- */
 function validarUsuarioPorRol(
     mysqli $conexion,
     array $rolesPermitidos,
@@ -281,7 +236,6 @@ function validarUsuarioPorRol(
         ]);
     }
 
-    // 1. Validar sesión exclusivamente por hash SHA-256 del token en sesion_usuario
     $hash = hash('sha256', $token);
     $stmt = mysqli_prepare(
         $conexion,
@@ -310,7 +264,6 @@ function validarUsuarioPorRol(
     $idUsuario = (int) $filaSesion['id_usuario'];
     $fechaExpiracion = (string) $filaSesion['fecha_expiracion'];
 
-    // 2. Consultar datos del usuario y estado de su cuenta
     $stmt = mysqli_prepare(
         $conexion,
         "SELECT
@@ -359,7 +312,6 @@ function validarUsuarioPorRol(
         ]);
     }
 
-    // 3. Consultar roles asignados al usuario
     $stmt = mysqli_prepare(
         $conexion,
         "SELECT LOWER(TRIM(r.nombre)) AS nombre_rol
@@ -377,7 +329,6 @@ function validarUsuarioPorRol(
     }
     mysqli_stmt_close($stmt);
 
-    // 4. Bloquear cualquier usuario que NO tenga rol de administrador, medico o asistente (ej. pacientes)
     $rolesPersonal = array_intersect($roles, ROLES_PERSONAL_AUTORIZADO);
     if (count($rolesPersonal) === 0) {
         registrarAuditoria(
@@ -397,7 +348,6 @@ function validarUsuarioPorRol(
         ]);
     }
 
-    // 5. Verificar que posea el rol específico permitido para este endpoint
     $rolesRequeridosNormalizados = array_map('strtolower', $rolesPermitidos);
     $tieneRolEndpoint = count(array_intersect($roles, $rolesRequeridosNormalizados)) > 0;
     if (!$tieneRolEndpoint) {
@@ -418,7 +368,6 @@ function validarUsuarioPorRol(
         ]);
     }
 
-    // 6. Consultar permisos granulares asignados en rol_permiso / permiso
     $stmtPerm = mysqli_prepare(
         $conexion,
         "SELECT DISTINCT LOWER(TRIM(p.codigo)) AS codigo
@@ -437,7 +386,6 @@ function validarUsuarioPorRol(
     }
     mysqli_stmt_close($stmtPerm);
 
-    // Si se solicita un permiso granular, validarlo de forma estricta (fail-closed)
     if ($codigoPermisoRequerido !== null && !in_array('administrador', $roles, true)) {
         $codigoBuscado = strtolower(trim($codigoPermisoRequerido));
         if (!in_array($codigoBuscado, $permisos, true)) {
@@ -459,7 +407,6 @@ function validarUsuarioPorRol(
         }
     }
 
-    // 7. Validar estado del empleado si está vinculado a empleado/doctor/asistente
     $idEmpleado = $usuario['id_empleado'] !== null ? (int) $usuario['id_empleado'] : null;
     if ($idEmpleado !== null && isset($usuario['estado_empleado']) && $usuario['estado_empleado'] !== 'activo') {
         responderJson(403, [
@@ -531,9 +478,6 @@ function nombreDiaCorto(int $diaSemana): string
     return $dias[$diaSemana] ?? '';
 }
 
-/**
- * Registra de forma procedimental un evento en la tabla auditoria.
- */
 function registrarAuditoria(
     mysqli $conexion,
     ?int $idUsuario,

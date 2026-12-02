@@ -1,13 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Recuperación de contraseña por pregunta secreta (3 pasos)
- * Ruta: apisWeb/auth/recuperar.php
- * Método: POST
- * Conexión: 100% Procedimental (mysqli_*).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
@@ -140,7 +133,6 @@ try {
     $ipCliente = trim((string) ($_SERVER['REMOTE_ADDR'] ?? 'cli'));
     $claveIntentos = hash('sha256', $correo . '|' . $ipCliente);
 
-    // Control de tasa previo a la consulta por IP + correo (anti-enumeración / fuerza bruta)
     $stmtRate = mysqli_prepare(
         $conexion,
         "SELECT COUNT(*) AS total
@@ -166,7 +158,6 @@ try {
         ]);
     }
 
-    // Buscar al usuario del personal por nombre de rol y validar estado activo
     $stmt = mysqli_prepare(
         $conexion,
         "SELECT
@@ -194,7 +185,6 @@ try {
     $usuario = mysqli_fetch_assoc($resUsuario);
     mysqli_stmt_close($stmt);
 
-    // Respuesta genérica para evitar enumeración de usuarios o preguntas no configuradas
     if (!$usuario || empty($usuario['id_pregunta_secreta']) || empty($usuario['pregunta'])) {
         registrarAuditoria(
             $conexion,
@@ -218,7 +208,6 @@ try {
     $intentosActuales = (int) ($usuario['intentos_fallidos'] ?? 0);
     $hashGuardado = (string) $usuario['respuesta_hash'];
 
-    // Paso 1: regresar la pregunta secreta
     if ($paso === 1) {
         registrarAuditoria(
             $conexion,
@@ -237,7 +226,6 @@ try {
         ]);
     }
 
-    // Pasos 2 y 3: verificar bloqueo temporal activo
     if ((int) ($usuario['esta_bloqueado'] ?? 0) === 1) {
         registrarAuditoria(
             $conexion,
@@ -260,7 +248,6 @@ try {
     $respuestaNorm = normalizarRespuestaSecreta($respuesta);
     $esLegacySha256 = false;
 
-    // Paso 2: validar pregunta secreta y emitir token de recuperación de un solo uso
     if ($paso === 2) {
         if ($respuestaNorm === '' || !verificarRespuestaSecreta($respuestaNorm, $hashGuardado, $esLegacySha256)) {
             registrarFalloPreguntaSecreta($conexion, $idUsuario, $intentosActuales, $claveIntentos);
@@ -293,7 +280,6 @@ try {
         mysqli_stmt_execute($stmtResetUps);
         mysqli_stmt_close($stmtResetUps);
 
-        // Invalidar tokens previos no consumidos
         $stmtRevTok = mysqli_prepare(
             $conexion,
             "UPDATE token_recuperacion
@@ -336,7 +322,6 @@ try {
         ]);
     }
 
-    // Paso 3: validar prueba de Paso 2 (token_recuperacion o respuesta protegida por bloqueo) y actualizar contraseña
     $tokenRec = trim((string) ($entrada['token_recuperacion'] ?? ''));
     $claveNueva = (string) ($entrada['clave_nueva'] ?? '');
     $usaToken = $tokenRec !== '';
@@ -434,7 +419,6 @@ try {
     mysqli_stmt_execute($stmtUpdPass);
     mysqli_stmt_close($stmtUpdPass);
 
-    // Revocar TODAS las sesiones activas del usuario al restablecer contraseña
     $stmtRevSes = mysqli_prepare(
         $conexion,
         "UPDATE sesion_usuario
@@ -445,7 +429,6 @@ try {
     mysqli_stmt_execute($stmtRevSes);
     mysqli_stmt_close($stmtRevSes);
 
-    // Consumir todos los tokens de recuperación pendientes del usuario
     $stmtConsTok = mysqli_prepare(
         $conexion,
         "UPDATE token_recuperacion

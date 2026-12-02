@@ -1,16 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Agenda general del asistente (GET)
- * Ruta: apisWeb/apis_asist/agenda_general.php
- * Soporta:
- *  - ?id_cita=X (detalle completo de cita + historial_cita + trazabilidad de reagendamiento)
- *  - Listado con filtros: fecha, fecha_desde, fecha_hasta, lapso, id_especialidad, id_medico, estado (incl. reagendada)
- *  - Catálogos: especialidades, medicos, tipos_atencion + resumen KPI
- * Conexión: Procedimental (mysqli_*) con verificación de permisos (asistente / administrador).
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -23,9 +13,6 @@ try {
 
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
 
-    // =========================================================================
-    // MODO DETALLE DE UNA CITA (+ HISTORIAL DE CAMBIOS Y REAGENDAMIENTOS)
-    // =========================================================================
     if ($idCita !== null) {
         $stmt = mysqli_prepare(
             $conexion,
@@ -95,7 +82,6 @@ try {
             ]);
         }
 
-        // Consultar historial_cita
         $stmtHist = mysqli_prepare(
             $conexion,
             "SELECT
@@ -173,9 +159,6 @@ try {
         ]);
     }
 
-    // =========================================================================
-    // MODO AGENDA GENERAL (RESUMEN + CATÁLOGOS + CITAS FILTRADAS)
-    // =========================================================================
     $fechaFiltro = isset($entrada['fecha']) && trim((string) $entrada['fecha']) !== ''
         ? trim((string) $entrada['fecha'])
         : null;
@@ -357,7 +340,6 @@ try {
     }
     mysqli_stmt_close($stmtCitas);
 
-    // KPIs de resumen
     $resKpi = mysqli_query(
         $conexion,
         "SELECT
@@ -371,7 +353,6 @@ try {
         mysqli_free_result($resKpi);
     }
 
-    // Catálogo de especialidades activas
     $resEsp = mysqli_query(
         $conexion,
         "SELECT id_especialidad, nombre FROM especialidad WHERE activo = 1 ORDER BY nombre ASC"
@@ -387,7 +368,6 @@ try {
         mysqli_free_result($resEsp);
     }
 
-    // Catálogo de médicos activos con sus especialidades
     $resMed = mysqli_query(
         $conexion,
         "SELECT
@@ -419,7 +399,6 @@ try {
         mysqli_free_result($resMed);
     }
 
-    // Catálogo de tipos de atención activos
     $resTa = mysqli_query(
         $conexion,
         "SELECT id_tipo_atencion, id_especialidad, nombre, duracion_minutos, costo_base

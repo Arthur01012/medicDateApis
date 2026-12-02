@@ -1,15 +1,6 @@
 <?php
 declare(strict_types=1);
 
-/**
- * API: Validación y renovación de sesión activa (ventana deslizante)
- * Ruta: apisWeb/auth/sesion.php
- * Método: GET
- * Conexión: Procedimental (mysqli_*).
- * Verifica el token contra sesion_usuario, consulta en tiempo real el estado
- * del usuario, empleado y roles, y renueva fecha_expiracion.
- */
-
 require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['GET']);
@@ -18,13 +9,11 @@ try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    // Valida token vigente, cuenta activa, empleado activo y rol de personal autorizado
     $contexto = validarUsuarioPorRol($conexion, ROLES_PERSONAL_AUTORIZADO, $entrada);
 
     $idSesion = (int) $contexto['id_sesion'];
     $duracionHoras = 12;
 
-    // Renovar ventana deslizante de la sesión
     $stmtRen = mysqli_prepare(
         $conexion,
         "UPDATE sesion_usuario
