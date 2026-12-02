@@ -25,12 +25,16 @@ try {
         : (isset($entrada['password']) ? (string) $entrada['password'] : '');
 
     if ($correo === '' || $clave === '') {
+        cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'CREDENCIALES_REQUERIDAS',
             'mensaje' => 'Escribe tu correo y contraseña.'
         ]);
     }
+
+    $ipCliente = trim((string) ($_SERVER['REMOTE_ADDR'] ?? 'cli'));
+    $claveThrottle = hash('sha256', $correo . '|' . $ipCliente);
 
     $stmt = mysqli_prepare(
         $conexion,
@@ -55,7 +59,66 @@ try {
     $usuario = mysqli_fetch_assoc($res);
     mysqli_stmt_close($stmt);
 
+    // Verificar límite de 5 intentos fallidos en los últimos 15 minutos desde el último login exitoso
+    $desdeVentana = '1970-01-01 00:00:00';
+    if ($usuario) {
+        $idUsuarioCheck = (int) $usuario['id_usuario'];
+        $stmtUltOk = mysqli_prepare(
+            $conexion,
+            "SELECT MAX(fecha_evento) AS ultimo_ok
+             FROM auditoria
+             WHERE id_usuario = ?
+               AND modulo = 'acceso'
+               AND accion = 'login_exitoso'
+               AND resultado = 'correcto'"
+        );
+        mysqli_stmt_bind_param($stmtUltOk, 'i', $idUsuarioCheck);
+        mysqli_stmt_execute($stmtUltOk);
+        $resUltOk = mysqli_stmt_get_result($stmtUltOk);
+        $filaUltOk = mysqli_fetch_assoc($resUltOk);
+        mysqli_stmt_close($stmtUltOk);
+        if (!empty($filaUltOk['ultimo_ok'])) {
+            $desdeVentana = (string) $filaUltOk['ultimo_ok'];
+        }
+    }
+
+    $stmtFail = mysqli_prepare(
+        $conexion,
+        "SELECT COUNT(*) AS total
+         FROM auditoria
+         WHERE modulo = 'acceso'
+           AND accion = 'login_fallido'
+           AND entidad = 'login_intento'
+           AND id_registro = ?
+           AND fecha_evento >= GREATEST(DATE_SUB(NOW(), INTERVAL 15 MINUTE), ?)"
+    );
+    mysqli_stmt_bind_param($stmtFail, 'ss', $claveThrottle, $desdeVentana);
+    mysqli_stmt_execute($stmtFail);
+    $resFail = mysqli_stmt_get_result($stmtFail);
+    $filaFail = mysqli_fetch_assoc($resFail);
+    mysqli_stmt_close($stmtFail);
+
+    if ((int) ($filaFail['total'] ?? 0) >= 5) {
+        cerrarBD($conexion);
+        responderJson(429, [
+            'exito' => false,
+            'codigo' => 'DEMASIADOS_INTENTOS',
+            'mensaje' => 'Has superado el límite de intentos fallidos. Espera unos minutos antes de intentar de nuevo.'
+        ]);
+    }
+
     if (!$usuario || !password_verify($clave, (string) $usuario['password_hash'])) {
+        registrarAuditoria(
+            $conexion,
+            $usuario ? (int) $usuario['id_usuario'] : null,
+            'acceso',
+            'login_fallido',
+            'login_intento',
+            $claveThrottle,
+            'rechazado',
+            $usuario ? 'Contraseña incorrecta.' : 'Correo no registrado.'
+        );
+        cerrarBD($conexion);
         responderJson(401, [
             'exito' => false,
             'codigo' => 'CREDENCIALES_INVALIDAS',
@@ -76,6 +139,7 @@ try {
             'rechazado',
             'Intento de inicio de sesión con cuenta en estado: ' . $usuario['estado_usuario']
         );
+        cerrarBD($conexion);
         responderJson(403, [
             'exito' => false,
             'codigo' => 'CUENTA_INACTIVA',
@@ -114,6 +178,7 @@ try {
             'rechazado',
             'Un usuario sin rol de personal (' . implode(', ', $roles) . ') intentó acceder al panel web.'
         );
+        cerrarBD($conexion);
         responderJson(403, [
             'exito' => false,
             'codigo' => 'ROL_NO_AUTORIZADO',
@@ -218,12 +283,18 @@ try {
         ]
     ]);
 } catch (RuntimeException $e) {
+    if (isset($conexion) && $conexion instanceof mysqli) {
+        cerrarBD($conexion);
+    }
     responderJson(503, [
         'exito' => false,
         'codigo' => 'ERROR_CONEXION_BD',
         'mensaje' => $e->getMessage()
     ]);
 } catch (Throwable $e) {
+    if (isset($conexion) && $conexion instanceof mysqli) {
+        cerrarBD($conexion);
+    }
     error_log('Error en auth/login.php: ' . $e->getMessage());
     responderJson(500, [
         'exito' => false,

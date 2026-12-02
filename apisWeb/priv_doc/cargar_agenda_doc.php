@@ -5,6 +5,8 @@ declare(strict_types=1);
  * API: Mi agenda del médico
  * Ruta: apisWeb/priv_doc/cargar_agenda_doc.php
  * Método: GET
+ * Soporta filtros por rango de fechas (fecha_desde / fecha_hasta), lapso rápido,
+ * estado (incluyendo reagendada / inasistencia / cancelada) y detalle con CURP e historial.
  * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'medico'.
  */
 
@@ -22,7 +24,7 @@ try {
     $idCita = enteroPositivo($entrada['id_cita'] ?? null);
 
     // =========================================================================
-    // MODO DETALLE DE CITA DEL MÉDICO (INCLUYE NOTAS INTERNAS E HISTORIAL)
+    // MODO DETALLE DE CITA DEL MÉDICO (INCLUYE NOTAS INTERNAS, CURP E HISTORIAL)
     // =========================================================================
     if ($idCita !== null) {
         $stmt = mysqli_prepare(
@@ -34,6 +36,11 @@ try {
                 TIME_FORMAT(c.fin, '%H:%i') AS hora_fin,
                 TIMESTAMPDIFF(MINUTE, c.inicio, c.fin) AS duracion_minutos,
                 c.estado,
+                c.reagendada,
+                c.veces_reagendada,
+                c.inicio_anterior,
+                c.motivo_reagendamiento,
+                c.motivo_cancelacion,
                 c.motivo,
                 c.notas_internas,
                 c.canal_registro,
@@ -41,6 +48,7 @@ try {
                 pa.id_paciente,
                 pa.alergias,
                 pa.notas_medicas,
+                pp.curp AS paciente_curp,
                 CONCAT_WS(' ', pp.nombres, pp.apellido_paterno, pp.apellido_materno) AS paciente_nombre,
                 pp.telefono_principal AS paciente_telefono,
                 pp.correo_contacto AS paciente_correo,
@@ -119,6 +127,11 @@ try {
                 'duracion_minutos' => (int) $cita['duracion_minutos'],
                 'estado' => $cita['estado'],
                 'estado_etiqueta' => etiquetaEstadoCita((string) $cita['estado']),
+                'reagendada' => ((int) ($cita['reagendada'] ?? 0)) === 1,
+                'veces_reagendada' => (int) ($cita['veces_reagendada'] ?? 0),
+                'inicio_anterior' => $cita['inicio_anterior'],
+                'motivo_reagendamiento' => $cita['motivo_reagendamiento'] ?? '',
+                'motivo_cancelacion' => $cita['motivo_cancelacion'] ?? '',
                 'motivo' => $cita['motivo'] ?: $cita['tipo_atencion'],
                 'notas_internas' => $cita['notas_internas'] ?? '',
                 'tipo_atencion' => $cita['tipo_atencion'],
@@ -126,9 +139,12 @@ try {
                 'canal_registro' => $cita['canal_registro'],
                 'puede_editar_notas' => $puedeEditarNotas,
                 'puede_marcar_atendida' => $puedeMarcar,
+                'puede_cancelar' => $esProgramada,
+                'puede_marcar_inasistencia' => $esProgramada,
                 'paciente' => [
                     'id_paciente' => (int) $cita['id_paciente'],
                     'nombre' => trim((string) $cita['paciente_nombre']),
+                    'curp' => (string) ($cita['paciente_curp'] ?? ''),
                     'telefono' => $cita['paciente_telefono'] ?? '—',
                     'correo' => $cita['paciente_correo'] ?? '—',
                     'edad' => calcularEdad($cita['paciente_fecha_nacimiento']),
@@ -141,14 +157,20 @@ try {
     }
 
     // =========================================================================
-    // MODO LISTADO DE AGENDA DEL MÉDICO
+    // MODO LISTADO DE AGENDA DEL MÉDICO (RANGO DE FECHAS + LAPSO + ESTADO)
     // =========================================================================
-    $lapso = isset($entrada['lapso']) && trim((string) $entrada['lapso']) !== ''
-        ? strtolower(trim((string) $entrada['lapso']))
-        : 'hoy';
+    $fechaDesde = isset($entrada['fecha_desde']) && trim((string) $entrada['fecha_desde']) !== ''
+        ? trim((string) $entrada['fecha_desde'])
+        : null;
+    $fechaHasta = isset($entrada['fecha_hasta']) && trim((string) $entrada['fecha_hasta']) !== ''
+        ? trim((string) $entrada['fecha_hasta'])
+        : null;
     $fechaFiltro = isset($entrada['fecha']) && trim((string) $entrada['fecha']) !== ''
         ? trim((string) $entrada['fecha'])
         : null;
+    $lapso = isset($entrada['lapso']) && trim((string) $entrada['lapso']) !== ''
+        ? strtolower(trim((string) $entrada['lapso']))
+        : (($fechaDesde !== null || $fechaHasta !== null || $fechaFiltro !== null) ? 'todas' : 'hoy');
     $estadoFiltro = isset($entrada['estado']) && trim((string) $entrada['estado']) !== ''
         ? strtolower(trim((string) $entrada['estado']))
         : null;
@@ -159,6 +181,22 @@ try {
             'exito' => false,
             'codigo' => 'FECHA_INVALIDA',
             'mensaje' => 'La fecha debe tener el formato YYYY-MM-DD.'
+        ]);
+    }
+    if ($fechaDesde !== null && !esFechaValida($fechaDesde)) {
+        cerrarBD($conexion);
+        responderJson(422, [
+            'exito' => false,
+            'codigo' => 'FECHA_DESDE_INVALIDA',
+            'mensaje' => 'La fecha inicial debe tener el formato YYYY-MM-DD.'
+        ]);
+    }
+    if ($fechaHasta !== null && !esFechaValida($fechaHasta)) {
+        cerrarBD($conexion);
+        responderJson(422, [
+            'exito' => false,
+            'codigo' => 'FECHA_HASTA_INVALIDA',
+            'mensaje' => 'La fecha final debe tener el formato YYYY-MM-DD.'
         ]);
     }
 
@@ -172,7 +210,7 @@ try {
         ]);
     }
 
-    $estadosValidos = ['pendiente', 'confirmada', 'en_progreso', 'completada', 'cancelada', 'inasistencia', 'programada', 'atendida'];
+    $estadosValidos = ['pendiente', 'confirmada', 'en_progreso', 'completada', 'cancelada', 'inasistencia', 'programada', 'atendida', 'reagendada'];
     if ($estadoFiltro !== null && !in_array($estadoFiltro, $estadosValidos, true)) {
         cerrarBD($conexion);
         responderJson(422, [
@@ -186,7 +224,18 @@ try {
     $tipos = 'i';
     $parametros = [$idEmpleado];
 
-    if ($fechaFiltro !== null) {
+    if ($fechaDesde !== null || $fechaHasta !== null) {
+        if ($fechaDesde !== null) {
+            $condiciones[] = 'DATE(c.inicio) >= ?';
+            $tipos .= 's';
+            $parametros[] = $fechaDesde;
+        }
+        if ($fechaHasta !== null) {
+            $condiciones[] = 'DATE(c.inicio) <= ?';
+            $tipos .= 's';
+            $parametros[] = $fechaHasta;
+        }
+    } elseif ($fechaFiltro !== null) {
         $condiciones[] = 'DATE(c.inicio) = ?';
         $tipos .= 's';
         $parametros[] = $fechaFiltro;
@@ -203,8 +252,8 @@ try {
             $condiciones[] = "c.estado IN ('pendiente', 'confirmada', 'en_progreso')";
         } elseif ($estadoFiltro === 'atendida') {
             $condiciones[] = "c.estado = 'completada'";
-        } elseif ($estadoFiltro === 'cancelada') {
-            $condiciones[] = "c.estado IN ('cancelada', 'inasistencia')";
+        } elseif ($estadoFiltro === 'reagendada') {
+            $condiciones[] = 'c.reagendada = 1';
         } else {
             $condiciones[] = 'c.estado = ?';
             $tipos .= 's';
@@ -218,10 +267,16 @@ try {
                 TIME_FORMAT(c.inicio, '%H:%i') AS hora,
                 TIME_FORMAT(c.fin, '%H:%i') AS hora_fin,
                 c.estado,
+                c.reagendada,
+                c.veces_reagendada,
+                c.inicio_anterior,
+                c.motivo_reagendamiento,
+                c.motivo_cancelacion,
                 c.motivo,
                 c.notas_internas,
                 (DATE(c.inicio) <= CURDATE()) AS es_fecha_atendible,
                 pa.id_paciente,
+                pp.curp AS paciente_curp,
                 CONCAT_WS(' ', pp.nombres, pp.apellido_paterno, pp.apellido_materno) AS paciente_nombre,
                 ta.nombre AS tipo_atencion,
                 co.nombre AS consultorio
@@ -248,13 +303,21 @@ try {
             'hora_fin' => $fila['hora_fin'],
             'estado' => $fila['estado'],
             'estado_etiqueta' => etiquetaEstadoCita((string) $fila['estado']),
+            'reagendada' => ((int) ($fila['reagendada'] ?? 0)) === 1,
+            'veces_reagendada' => (int) ($fila['veces_reagendada'] ?? 0),
+            'inicio_anterior' => $fila['inicio_anterior'],
+            'motivo_reagendamiento' => $fila['motivo_reagendamiento'] ?? '',
+            'motivo_cancelacion' => $fila['motivo_cancelacion'] ?? '',
             'motivo' => $fila['motivo'] ?: $fila['tipo_atencion'],
             'notas_internas' => $fila['notas_internas'] ?? '',
             'id_paciente' => (int) $fila['id_paciente'],
             'paciente' => trim((string) $fila['paciente_nombre']),
+            'paciente_curp' => (string) ($fila['paciente_curp'] ?? ''),
             'tipo_atencion' => $fila['tipo_atencion'],
             'consultorio' => $fila['consultorio'] ?? 'Por asignar',
-            'puede_marcar_atendida' => $esProgramada && ((int) $fila['es_fecha_atendible'] === 1)
+            'puede_marcar_atendida' => $esProgramada && ((int) $fila['es_fecha_atendible'] === 1),
+            'puede_cancelar' => $esProgramada,
+            'puede_marcar_inasistencia' => $esProgramada
         ];
     }
     mysqli_stmt_close($stmt);
@@ -270,6 +333,8 @@ try {
         'filtros_aplicados' => [
             'lapso' => $lapso,
             'fecha' => $fechaFiltro,
+            'fecha_desde' => $fechaDesde,
+            'fecha_hasta' => $fechaHasta,
             'estado' => $estadoFiltro
         ],
         'total_citas' => count($citas),

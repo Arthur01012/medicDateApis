@@ -2,12 +2,14 @@
 declare(strict_types=1);
 
 /**
- * API: Gestión de Consejos de salud y noticias (SOLO ESCRITURA - POST)
+ * API: Gestión de Consejos de salud, noticias y tipos de publicación (SOLO ESCRITURA - POST)
  * Ruta: apisWeb/consejos/gestionar_consejos.php
  * Método: POST
  * Acciones:
- *  - accion = 'guardar' (alta y edición de consejo o noticia)
- *  - accion = 'eliminar' (baja de consejo o noticia)
+ *  - accion = 'guardar' (alta/edición con tipo dinámico, imagen, publicación programada y fecha de baja)
+ *  - accion = 'eliminar' (baja definitiva de publicación)
+ *  - accion = 'crear_tipo' (alta de tipo de publicación en tipo_publicacion)
+ *  - accion = 'eliminar_tipo' (desactivación/eliminación de tipo de publicación)
  * Conexión: Procedimental (mysqli_*) con verificación estricta de rol 'administrador'.
  */
 
@@ -15,34 +17,220 @@ require_once __DIR__ . '/../config/api_helper.php';
 
 inicializarApiWeb(['POST']);
 
-function generarSlugContenido(string $titulo): string
+function generarSlugTexto(string $texto, bool $conSufijoUnico = false): string
 {
-    $texto = mb_strtolower(trim($titulo), 'UTF-8');
+    $limpio = mb_strtolower(trim($texto), 'UTF-8');
     $reemplazos = [
         'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u',
         'ü' => 'u', 'ñ' => 'n'
     ];
-    $texto = strtr($texto, $reemplazos);
-    $texto = preg_replace('/[^a-z0-9]+/', '-', $texto) ?? 'publicacion';
-    $texto = trim($texto, '-');
-    if ($texto === '') {
-        $texto = 'publicacion';
+    $limpio = strtr($limpio, $reemplazos);
+    $limpio = preg_replace('/[^a-z0-9]+/', '-', $limpio) ?? '';
+    $limpio = trim($limpio, '-');
+    if ($limpio === '') {
+        $limpio = 'publicacion';
     }
-    $base = substr($texto, 0, 130);
-    return $base . '-' . substr(bin2hex(random_bytes(4)), 0, 8);
+    if (!$conSufijoUnico) {
+        return substr($limpio, 0, 58);
+    }
+    return substr($limpio, 0, 130) . '-' . substr(bin2hex(random_bytes(4)), 0, 8);
+}
+
+function normalizarFechaHoraApi(?string $cruda, bool $finDeDiaSiSoloFecha = false): ?string
+{
+    if ($cruda === null) {
+        return null;
+    }
+    $v = trim($cruda);
+    if ($v === '') {
+        return null;
+    }
+    $v = str_replace('T', ' ', $v);
+
+    // YYYY-MM-DD
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) === 1) {
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d', $v);
+        if (!$dt || $dt->format('Y-m-d') !== $v) {
+            return null;
+        }
+        return $v . ($finDeDiaSiSoloFecha ? ' 23:59:59' : ' 00:00:00');
+    }
+
+    // YYYY-MM-DD HH:MM
+    if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $v) === 1) {
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $v);
+        if (!$dt || $dt->format('Y-m-d H:i') !== $v) {
+            return null;
+        }
+        return $v . ':00';
+    }
+
+    // YYYY-MM-DD HH:MM:SS
+    if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $v) === 1) {
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $v);
+        if (!$dt || $dt->format('Y-m-d H:i:s') !== $v) {
+            return null;
+        }
+        return $v;
+    }
+
+    return null;
+}
+
+function esRutaImagenNoticiaSegura(string $ruta): bool
+{
+    if ($ruta === '') {
+        return true;
+    }
+    if (str_contains($ruta, '..') || str_contains($ruta, '\\')) {
+        return false;
+    }
+    return preg_match('#^img/noticias/[A-Za-z0-9_\-]+\.(jpg|jpeg|png|webp)$#i', $ruta) === 1;
 }
 
 try {
     $conexion = conectarBD();
     $entrada = leerEntradaApi();
 
-    // Verificar estrictamente que el usuario tenga rol 'administrador'
     $contexto = validarUsuarioPorRol($conexion, ['administrador'], $entrada, 'gestionar_contenido');
     $idUsuario = (int) $contexto['id_usuario'];
     $accion = strtolower(trim((string) ($entrada['accion'] ?? 'guardar')));
 
     // =========================================================================
-    // 1. ELIMINAR PUBLICACIÓN
+    // 1. CREAR TIPO DE PUBLICACIÓN DINÁMICO
+    // =========================================================================
+    if ($accion === 'crear_tipo') {
+        $nombreTipo = trim((string) ($entrada['nombre'] ?? ($entrada['nombre_tipo'] ?? '')));
+        $colorBadge = strtolower(trim((string) ($entrada['color_badge'] ?? 'azul')));
+        if (!in_array($colorBadge, ['azul', 'verde', 'ambar', 'gris', 'rojo'], true)) {
+            $colorBadge = 'azul';
+        }
+
+        if ($nombreTipo === '' || mb_strlen($nombreTipo) > 80) {
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'TIPO_INVALIDO',
+                'mensaje' => 'Escribe un nombre válido para el tipo de publicación (máximo 80 caracteres).'
+            ]);
+        }
+
+        $slugTipo = generarSlugTexto($nombreTipo, false);
+
+        // Verificar si ya existe (si estaba inactivo, reactivarlo)
+        $stmtBus = mysqli_prepare(
+            $conexion,
+            "SELECT id_tipo_publicacion, activo FROM tipo_publicacion WHERE slug = ? OR LOWER(nombre) = LOWER(?) LIMIT 1"
+        );
+        mysqli_stmt_bind_param($stmtBus, 'ss', $slugTipo, $nombreTipo);
+        mysqli_stmt_execute($stmtBus);
+        $existente = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBus));
+        mysqli_stmt_close($stmtBus);
+
+        if ($existente) {
+            $idTipoExist = (int) $existente['id_tipo_publicacion'];
+            if ((int) $existente['activo'] === 1) {
+                cerrarBD($conexion);
+                responderJson(409, [
+                    'exito' => false,
+                    'codigo' => 'TIPO_DUPLICADO',
+                    'mensaje' => 'Ya existe un tipo de publicación con ese nombre.'
+                ]);
+            }
+
+            $stmtRea = mysqli_prepare(
+                $conexion,
+                "UPDATE tipo_publicacion SET nombre = ?, color_badge = ?, activo = 1 WHERE id_tipo_publicacion = ?"
+            );
+            mysqli_stmt_bind_param($stmtRea, 'ssi', $nombreTipo, $colorBadge, $idTipoExist);
+            mysqli_stmt_execute($stmtRea);
+            mysqli_stmt_close($stmtRea);
+
+            registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'reactivar_tipo_publicacion', 'tipo_publicacion', (string) $idTipoExist, 'correcto', 'Tipo reactivado: ' . $nombreTipo);
+            cerrarBD($conexion);
+
+            responderJson(200, [
+                'exito' => true,
+                'mensaje' => 'Tipo de publicación habilitado.',
+                'tipo_publicacion' => [
+                    'id_tipo_publicacion' => $idTipoExist,
+                    'slug' => $slugTipo,
+                    'nombre' => $nombreTipo,
+                    'color_badge' => $colorBadge
+                ]
+            ]);
+        }
+
+        $stmtIns = mysqli_prepare(
+            $conexion,
+            "INSERT INTO tipo_publicacion (slug, nombre, color_badge, activo) VALUES (?, ?, ?, 1)"
+        );
+        mysqli_stmt_bind_param($stmtIns, 'sss', $slugTipo, $nombreTipo, $colorBadge);
+        mysqli_stmt_execute($stmtIns);
+        $nuevoIdTipo = (int) mysqli_insert_id($conexion);
+        mysqli_stmt_close($stmtIns);
+
+        registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'crear_tipo_publicacion', 'tipo_publicacion', (string) $nuevoIdTipo, 'correcto', 'Nuevo tipo de publicación: ' . $nombreTipo);
+        cerrarBD($conexion);
+
+        responderJson(201, [
+            'exito' => true,
+            'mensaje' => 'Tipo de publicación agregado.',
+            'tipo_publicacion' => [
+                'id_tipo_publicacion' => $nuevoIdTipo,
+                'slug' => $slugTipo,
+                'nombre' => $nombreTipo,
+                'color_badge' => $colorBadge
+            ]
+        ]);
+    }
+
+    // =========================================================================
+    // 2. ELIMINAR / DESACTIVAR TIPO DE PUBLICACIÓN
+    // =========================================================================
+    if ($accion === 'eliminar_tipo') {
+        $idTipo = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
+        if ($idTipo === null) {
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'ID_TIPO_REQUERIDO',
+                'mensaje' => 'Indica el tipo de publicación a desactivar.'
+            ]);
+        }
+
+        $stmtVer = mysqli_prepare($conexion, "SELECT id_tipo_publicacion, nombre, slug FROM tipo_publicacion WHERE id_tipo_publicacion = ? LIMIT 1");
+        mysqli_stmt_bind_param($stmtVer, 'i', $idTipo);
+        mysqli_stmt_execute($stmtVer);
+        $tipoRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
+        mysqli_stmt_close($stmtVer);
+
+        if (!$tipoRow) {
+            cerrarBD($conexion);
+            responderJson(404, [
+                'exito' => false,
+                'codigo' => 'TIPO_NO_ENCONTRADO',
+                'mensaje' => 'No se encontró el tipo de publicación.'
+            ]);
+        }
+
+        // Baja lógica para no romper publicaciones históricas
+        $stmtUpd = mysqli_prepare($conexion, "UPDATE tipo_publicacion SET activo = 0 WHERE id_tipo_publicacion = ?");
+        mysqli_stmt_bind_param($stmtUpd, 'i', $idTipo);
+        mysqli_stmt_execute($stmtUpd);
+        mysqli_stmt_close($stmtUpd);
+
+        registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'desactivar_tipo_publicacion', 'tipo_publicacion', (string) $idTipo, 'correcto', 'Tipo desactivado: ' . $tipoRow['nombre']);
+        cerrarBD($conexion);
+
+        responderJson(200, [
+            'exito' => true,
+            'mensaje' => 'Tipo de publicación desactivado.'
+        ]);
+    }
+
+    // =========================================================================
+    // 3. ELIMINAR PUBLICACIÓN
     // =========================================================================
     if ($accion === 'eliminar') {
         $idContenido = enteroPositivo($entrada['id_contenido'] ?? ($entrada['id'] ?? null));
@@ -57,15 +245,11 @@ try {
 
         $stmtVer = mysqli_prepare(
             $conexion,
-            "SELECT id_contenido, titulo
-             FROM contenido_informativo
-             WHERE id_contenido = ? AND tipo IN ('consejo', 'noticia')
-             LIMIT 1"
+            "SELECT id_contenido, titulo FROM contenido_informativo WHERE id_contenido = ? LIMIT 1"
         );
         mysqli_stmt_bind_param($stmtVer, 'i', $idContenido);
         mysqli_stmt_execute($stmtVer);
-        $resVer = mysqli_stmt_get_result($stmtVer);
-        $existente = mysqli_fetch_assoc($resVer);
+        $existente = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
         mysqli_stmt_close($stmtVer);
 
         if (!$existente) {
@@ -77,25 +261,12 @@ try {
             ]);
         }
 
-        $stmtDel = mysqli_prepare(
-            $conexion,
-            "DELETE FROM contenido_informativo WHERE id_contenido = ? AND tipo IN ('consejo', 'noticia')"
-        );
+        $stmtDel = mysqli_prepare($conexion, "DELETE FROM contenido_informativo WHERE id_contenido = ?");
         mysqli_stmt_bind_param($stmtDel, 'i', $idContenido);
         mysqli_stmt_execute($stmtDel);
         mysqli_stmt_close($stmtDel);
 
-        registrarAuditoria(
-            $conexion,
-            $idUsuario,
-            'consejos_noticias',
-            'eliminar_publicacion',
-            'contenido_informativo',
-            (string) $idContenido,
-            'correcto',
-            'Publicación eliminada: ' . $existente['titulo']
-        );
-
+        registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'eliminar_publicacion', 'contenido_informativo', (string) $idContenido, 'correcto', 'Publicación eliminada: ' . $existente['titulo']);
         cerrarBD($conexion);
 
         responderJson(200, [
@@ -106,53 +277,60 @@ try {
     }
 
     // =========================================================================
-    // 2. GUARDAR (AGREGAR O EDITAR PUBLICACIÓN)
+    // 4. GUARDAR (AGREGAR O EDITAR PUBLICACIÓN)
     // =========================================================================
     $idContenido = enteroPositivo($entrada['id_contenido'] ?? ($entrada['id'] ?? null));
+    $idTipoPublicacion = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
     $tipoRaw = strtolower(trim((string) ($entrada['tipo'] ?? '')));
     $titulo = trim((string) ($entrada['titulo'] ?? ''));
     $resumen = trim((string) ($entrada['resumen'] ?? ''));
     $contenido = trim((string) ($entrada['contenido'] ?? ($entrada['cuerpo'] ?? '')));
-    $fecha = trim((string) ($entrada['fecha'] ?? date('Y-m-d')));
+    $imagenRuta = trim((string) ($entrada['imagen_ruta'] ?? ''));
+    $fechaPubRaw = trim((string) ($entrada['fecha_publicacion'] ?? ($entrada['fecha'] ?? '')));
+    $fechaBajaRaw = trim((string) ($entrada['fecha_baja'] ?? ''));
 
-    if (!in_array($tipoRaw, ['consejo', 'noticia'], true)) {
+    // Resolver tipo de publicación desde tabla tipo_publicacion
+    $tipoFila = null;
+    if ($idTipoPublicacion !== null) {
+        $stmtTp = mysqli_prepare($conexion, "SELECT id_tipo_publicacion, slug, nombre FROM tipo_publicacion WHERE id_tipo_publicacion = ? LIMIT 1");
+        mysqli_stmt_bind_param($stmtTp, 'i', $idTipoPublicacion);
+        mysqli_stmt_execute($stmtTp);
+        $tipoFila = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtTp));
+        mysqli_stmt_close($stmtTp);
+    } elseif ($tipoRaw !== '') {
+        $stmtTp = mysqli_prepare($conexion, "SELECT id_tipo_publicacion, slug, nombre FROM tipo_publicacion WHERE slug = ? OR LOWER(nombre) = LOWER(?) LIMIT 1");
+        mysqli_stmt_bind_param($stmtTp, 'ss', $tipoRaw, $tipoRaw);
+        mysqli_stmt_execute($stmtTp);
+        $tipoFila = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtTp));
+        mysqli_stmt_close($stmtTp);
+    }
+
+    if (!$tipoFila) {
         cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'CAMPO_REQUERIDO',
-            'mensaje' => 'Completa el campo: Tipo.'
+            'mensaje' => 'Selecciona un tipo de publicación válido.'
         ]);
     }
-    if ($titulo === '') {
+
+    $idTipoPublicacion = (int) $tipoFila['id_tipo_publicacion'];
+    $tipoSlug = (string) $tipoFila['slug'];
+
+    if ($titulo === '' || mb_strlen($titulo) > 200) {
         cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'CAMPO_REQUERIDO',
-            'mensaje' => 'Completa el campo: Título.'
+            'mensaje' => 'Completa el campo Título (máximo 200 caracteres).'
         ]);
     }
-    if (mb_strlen($titulo) > 200) {
-        cerrarBD($conexion);
-        responderJson(422, [
-            'exito' => false,
-            'codigo' => 'LONGITUD_EXCEDIDA',
-            'mensaje' => 'El título puede tener máximo 200 caracteres.'
-        ]);
-    }
-    if ($resumen === '') {
+    if ($resumen === '' || mb_strlen($resumen) > 300) {
         cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'CAMPO_REQUERIDO',
-            'mensaje' => 'Completa el campo: Resumen.'
-        ]);
-    }
-    if (mb_strlen($resumen) > 300) {
-        cerrarBD($conexion);
-        responderJson(422, [
-            'exito' => false,
-            'codigo' => 'LONGITUD_EXCEDIDA',
-            'mensaje' => 'El resumen puede tener máximo 300 caracteres.'
+            'mensaje' => 'Completa el campo Resumen (máximo 300 caracteres).'
         ]);
     }
     if ($contenido === '') {
@@ -160,39 +338,72 @@ try {
         responderJson(422, [
             'exito' => false,
             'codigo' => 'CAMPO_REQUERIDO',
-            'mensaje' => 'Completa el campo: Contenido.'
+            'mensaje' => 'Completa el campo Contenido.'
         ]);
     }
-    if (!esFechaValida($fecha)) {
+    if (!esRutaImagenNoticiaSegura($imagenRuta)) {
+        cerrarBD($conexion);
+        responderJson(422, [
+            'exito' => false,
+            'codigo' => 'IMAGEN_INVALIDA',
+            'mensaje' => 'La ruta de la imagen de la publicación no es válida.'
+        ]);
+    }
+
+    $fechaPublicacion = normalizarFechaHoraApi($fechaPubRaw !== '' ? $fechaPubRaw : date('Y-m-d H:i:s'), false);
+    if ($fechaPublicacion === null) {
         cerrarBD($conexion);
         responderJson(422, [
             'exito' => false,
             'codigo' => 'FECHA_INVALIDA',
-            'mensaje' => 'Completa el campo: Fecha (formato YYYY-MM-DD).'
+            'mensaje' => 'La fecha de publicación no tiene un formato válido.'
         ]);
     }
 
-    $publicada = filter_var($entrada['publicada'] ?? true, FILTER_VALIDATE_BOOLEAN);
-    $estadoBd = $publicada ? 'publicado' : 'borrador';
-    if (isset($entrada['estado_bd']) && in_array($entrada['estado_bd'], ['borrador', 'publicado', 'archivado'], true)) {
-        $estadoBd = (string) $entrada['estado_bd'];
+    $fechaBaja = null;
+    if ($fechaBajaRaw !== '') {
+        $fechaBaja = normalizarFechaHoraApi($fechaBajaRaw, true);
+        if ($fechaBaja === null) {
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'FECHA_BAJA_INVALIDA',
+                'mensaje' => 'La fecha de baja no tiene un formato válido.'
+            ]);
+        }
+        if ($fechaBaja <= $fechaPublicacion) {
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'RANGO_FECHAS_INVALIDO',
+                'mensaje' => 'La fecha de baja debe ser posterior a la fecha de publicación.'
+            ]);
+        }
     }
 
-    $fechaPublicacion = $fecha . ' 12:00:00';
+    // Calcular estado según publicación activa y ventana de fechas (usando NOW() de MySQL para consistencia)
+    $publicada = filter_var($entrada['publicada'] ?? true, FILTER_VALIDATE_BOOLEAN);
+    $ahoraRes = mysqli_query($conexion, "SELECT NOW() AS ahora");
+    $ahoraFila = $ahoraRes ? mysqli_fetch_assoc($ahoraRes) : null;
+    $ahoraBd = (string) ($ahoraFila['ahora'] ?? date('Y-m-d H:i:s'));
+
+    if (!$publicada) {
+        $estadoBd = 'borrador';
+    } elseif ($fechaBaja !== null && $fechaBaja <= $ahoraBd) {
+        $estadoBd = 'archivado';
+    } elseif ($fechaPublicacion > $ahoraBd) {
+        $estadoBd = 'programado';
+    } else {
+        $estadoBd = 'publicado';
+    }
+
+    $imagenDb = $imagenRuta !== '' ? $imagenRuta : null;
 
     if ($idContenido !== null) {
-        // Verificar existencia previa antes de actualizar
-        $stmtVer = mysqli_prepare(
-            $conexion,
-            "SELECT id_contenido
-             FROM contenido_informativo
-             WHERE id_contenido = ? AND tipo IN ('consejo', 'noticia')
-             LIMIT 1"
-        );
+        $stmtVer = mysqli_prepare($conexion, "SELECT id_contenido FROM contenido_informativo WHERE id_contenido = ? LIMIT 1");
         mysqli_stmt_bind_param($stmtVer, 'i', $idContenido);
         mysqli_stmt_execute($stmtVer);
-        $resVer = mysqli_stmt_get_result($stmtVer);
-        $existeRegistro = (bool) mysqli_fetch_assoc($resVer);
+        $existeRegistro = (bool) mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
         mysqli_stmt_close($stmtVer);
 
         if (!$existeRegistro) {
@@ -208,87 +419,78 @@ try {
             $conexion,
             "UPDATE contenido_informativo
              SET tipo = ?,
+                 id_tipo_publicacion = ?,
                  titulo = ?,
                  resumen = ?,
                  cuerpo = ?,
+                 imagen_ruta = ?,
                  estado = ?,
-                 fecha_publicacion = ?
-             WHERE id_contenido = ? AND tipo IN ('consejo', 'noticia')"
+                 fecha_publicacion = ?,
+                 fecha_baja = ?
+             WHERE id_contenido = ?"
         );
         mysqli_stmt_bind_param(
             $stmtUpd,
-            'ssssssi',
-            $tipoRaw,
+            'sisssssssi',
+            $tipoSlug,
+            $idTipoPublicacion,
             $titulo,
             $resumen,
             $contenido,
+            $imagenDb,
             $estadoBd,
             $fechaPublicacion,
+            $fechaBaja,
             $idContenido
         );
         mysqli_stmt_execute($stmtUpd);
         mysqli_stmt_close($stmtUpd);
 
-        registrarAuditoria(
-            $conexion,
-            $idUsuario,
-            'consejos_noticias',
-            'editar_publicacion',
-            'contenido_informativo',
-            (string) $idContenido,
-            'correcto',
-            'Publicación actualizada: ' . $titulo
-        );
-
+        registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'editar_publicacion', 'contenido_informativo', (string) $idContenido, 'correcto', 'Publicación actualizada: ' . $titulo);
         cerrarBD($conexion);
 
         responderJson(200, [
             'exito' => true,
             'mensaje' => 'Cambios guardados.',
-            'id_contenido' => $idContenido
+            'id_contenido' => $idContenido,
+            'estado_bd' => $estadoBd
         ]);
     }
 
-    $slug = generarSlugContenido($titulo);
+    $slug = generarSlugTexto($titulo, true);
     $stmtIns = mysqli_prepare(
         $conexion,
         "INSERT INTO contenido_informativo
-            (slug, tipo, titulo, resumen, cuerpo, estado, id_usuario_autor, fecha_publicacion)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            (slug, tipo, id_tipo_publicacion, titulo, resumen, cuerpo, imagen_ruta, estado, id_usuario_autor, fecha_publicacion, fecha_baja)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     mysqli_stmt_bind_param(
         $stmtIns,
-        'ssssssis',
+        'ssisssssiss',
         $slug,
-        $tipoRaw,
+        $tipoSlug,
+        $idTipoPublicacion,
         $titulo,
         $resumen,
         $contenido,
+        $imagenDb,
         $estadoBd,
         $idUsuario,
-        $fechaPublicacion
+        $fechaPublicacion,
+        $fechaBaja
     );
     mysqli_stmt_execute($stmtIns);
     $nuevoId = (int) mysqli_insert_id($conexion);
     mysqli_stmt_close($stmtIns);
 
-    registrarAuditoria(
-        $conexion,
-        $idUsuario,
-        'consejos_noticias',
-        'crear_publicacion',
-        'contenido_informativo',
-        (string) $nuevoId,
-        'correcto',
-        'Nueva publicación creada: ' . $titulo
-    );
-
+    registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'crear_publicacion', 'contenido_informativo', (string) $nuevoId, 'correcto', 'Publicación creada (' . $estadoBd . '): ' . $titulo);
     cerrarBD($conexion);
 
     responderJson(201, [
         'exito' => true,
-        'mensaje' => 'Registro agregado.',
-        'id_contenido' => $nuevoId
+        'mensaje' => $estadoBd === 'programado' ? 'Publicación programada correctamente.' : 'Publicación agregada.',
+        'id_contenido' => $nuevoId,
+        'estado_bd' => $estadoBd
     ]);
 } catch (RuntimeException $e) {
     responderJson(503, [
@@ -301,6 +503,6 @@ try {
     responderJson(500, [
         'exito' => false,
         'codigo' => 'ERROR_INTERNO',
-        'mensaje' => 'Ocurrió un error al procesar los cambios de la publicación.'
+        'mensaje' => 'Ocurrió un error al procesar la solicitud de publicaciones.'
     ]);
 }

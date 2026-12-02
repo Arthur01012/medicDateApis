@@ -72,6 +72,19 @@ try {
     }
     mysqli_stmt_close($stmtHor);
 
+    // Bloqueos activos o próximos del médico
+    $stmtBloq = mysqli_prepare(
+        $conexion,
+        "SELECT COUNT(*) AS total
+         FROM bloqueo_horario
+         WHERE id_empleado = ? AND fin >= NOW()"
+    );
+    mysqli_stmt_bind_param($stmtBloq, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtBloq);
+    $bloqRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtBloq));
+    mysqli_stmt_close($stmtBloq);
+    $bloqueosVigentes = (int) ($bloqRow['total'] ?? 0);
+
     // 2. Métricas del médico (solo sus propias citas)
     $stmtMetricas = mysqli_prepare(
         $conexion,
@@ -105,8 +118,11 @@ try {
             DATE(c.inicio) AS fecha,
             TIME_FORMAT(c.inicio, '%H:%i') AS hora,
             c.estado,
+            c.reagendada,
+            c.inicio_anterior,
             c.motivo,
             pa.id_paciente,
+            pp.curp AS paciente_curp,
             CONCAT_WS(' ', pp.nombres, pp.apellido_paterno, pp.apellido_materno) AS paciente_nombre,
             ta.nombre AS tipo_atencion
          FROM cita c
@@ -133,9 +149,12 @@ try {
             'hora' => $sigFila['hora'],
             'estado' => $sigFila['estado'],
             'estado_etiqueta' => etiquetaEstadoCita((string) $sigFila['estado']),
+            'reagendada' => ((int) ($sigFila['reagendada'] ?? 0)) === 1,
+            'inicio_anterior' => $sigFila['inicio_anterior'],
             'motivo' => $sigFila['motivo'] ?: $sigFila['tipo_atencion'],
             'id_paciente' => (int) $sigFila['id_paciente'],
             'paciente' => trim((string) $sigFila['paciente_nombre']),
+            'paciente_curp' => (string) ($sigFila['paciente_curp'] ?? ''),
             'tipo_atencion' => $sigFila['tipo_atencion']
         ];
     }
@@ -181,9 +200,12 @@ try {
             DATE(c.inicio) AS fecha,
             TIME_FORMAT(c.inicio, '%H:%i') AS hora,
             c.estado,
+            c.reagendada,
+            c.inicio_anterior,
             c.motivo,
             c.notas_internas,
             pa.id_paciente,
+            pp.curp AS paciente_curp,
             CONCAT_WS(' ', pp.nombres, pp.apellido_paterno, pp.apellido_materno) AS paciente_nombre,
             ta.nombre AS tipo_atencion
          FROM cita c
@@ -208,10 +230,13 @@ try {
             'hora' => $c['hora'],
             'estado' => $c['estado'],
             'estado_etiqueta' => etiquetaEstadoCita((string) $c['estado']),
+            'reagendada' => ((int) ($c['reagendada'] ?? 0)) === 1,
+            'inicio_anterior' => $c['inicio_anterior'],
             'motivo' => $c['motivo'] ?: $c['tipo_atencion'],
             'notas_internas' => $c['notas_internas'] ?? '',
             'id_paciente' => (int) $c['id_paciente'],
             'paciente' => trim((string) $c['paciente_nombre']),
+            'paciente_curp' => (string) ($c['paciente_curp'] ?? ''),
             'tipo_atencion' => $c['tipo_atencion'],
             'puede_marcar_atendida' => $puedeMarcar
         ];
@@ -238,7 +263,8 @@ try {
             'total_mes' => (int) ($metricas['total_mes'] ?? 0),
             'pendientes_mes' => (int) ($metricas['pendientes_mes'] ?? 0),
             'atendidas_mes' => (int) ($metricas['atendidas_mes'] ?? 0),
-            'pacientes' => (int) ($metricas['total_pacientes'] ?? 0)
+            'pacientes' => (int) ($metricas['total_pacientes'] ?? 0),
+            'bloqueos_vigentes' => $bloqueosVigentes
         ],
         'siguiente_cita' => $siguienteCita,
         'grafica_7_dias' => $grafica7Dias,

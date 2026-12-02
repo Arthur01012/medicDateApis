@@ -72,12 +72,18 @@ try {
         'mensaje' => 'Sesión cerrada correctamente.'
     ]);
 } catch (RuntimeException $e) {
+    if (isset($conexion) && $conexion instanceof mysqli) {
+        cerrarBD($conexion);
+    }
     responderJson(503, [
         'exito' => false,
         'codigo' => 'ERROR_CONEXION_BD',
         'mensaje' => $e->getMessage()
     ]);
 } catch (Throwable $e) {
+    if (isset($conexion) && $conexion instanceof mysqli) {
+        cerrarBD($conexion);
+    }
     error_log('Error en auth/logout.php: ' . $e->getMessage());
     responderJson(500, [
         'exito' => false,

@@ -9,16 +9,38 @@ require_once __DIR__ . '/conexion.php';
 const ROLES_PERSONAL_AUTORIZADO = ['administrador', 'medico', 'asistente'];
 
 /**
- * Orígenes CORS permitidos por defecto (producción y desarrollo local).
+ * Orígenes CORS permitidos por defecto en producción.
  */
 const ORIGENES_CORS_PERMITIDOS = [
     'https://medicdate.innego.net',
-    'http://medicdate.innego.net',
-    'http://localhost',
-    'https://localhost',
-    'http://127.0.0.1',
-    'https://127.0.0.1',
 ];
+
+/**
+ * Determina si la API se ejecuta en entorno local de desarrollo o CLI.
+ */
+function esEntornoLocalApi(): bool
+{
+    $allowLocal = getenv('MEDICDATE_ALLOW_LOCAL_CORS');
+    if (is_string($allowLocal) && trim($allowLocal) === '1') {
+        return true;
+    }
+    if (PHP_SAPI === 'cli') {
+        return true;
+    }
+
+    $httpHost = strtolower(trim((string) ($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? '')));
+    if ($httpHost === '') {
+        return false;
+    }
+
+    if (str_starts_with($httpHost, '[')) {
+        $hostSinPuerto = preg_replace('/^\[([^\]]+)\](:\d+)?$/', '$1', $httpHost) ?? $httpHost;
+    } else {
+        $hostSinPuerto = preg_replace('/:\d+$/', '', $httpHost) ?? $httpHost;
+    }
+
+    return in_array($hostSinPuerto, ['localhost', '127.0.0.1', '::1'], true);
+}
 
 /**
  * Determina si el encabezado Origin está autorizado para CORS.
@@ -44,8 +66,8 @@ function origenCorsPermitido(string $origen): bool
         return true;
     }
 
-    // Permitir localhost / 127.0.0.1 con puerto en desarrollo local
-    if (preg_match('#^https?://(localhost|127\.0\.0\.1)(:\d{1,5})?$#i', $origenLimpio)) {
+    // Permitir localhost / 127.0.0.1 solo en entorno local de desarrollo / CLI
+    if (esEntornoLocalApi() && preg_match('#^https?://(localhost|127\.0\.0\.1)(:\d{1,5})?$#i', $origenLimpio)) {
         return true;
     }
 
@@ -393,8 +415,8 @@ function validarUsuarioPorRol(
     }
     mysqli_stmt_close($stmtPerm);
 
-    // Si se solicita un permiso granular y el catálogo de permisos está poblado para el rol, validarlo
-    if ($codigoPermisoRequerido !== null && count($permisos) > 0 && !in_array('administrador', $roles, true)) {
+    // Si se solicita un permiso granular, validarlo de forma estricta (fail-closed)
+    if ($codigoPermisoRequerido !== null && !in_array('administrador', $roles, true)) {
         $codigoBuscado = strtolower(trim($codigoPermisoRequerido));
         if (!in_array($codigoBuscado, $permisos, true)) {
             registrarAuditoria(
@@ -425,7 +447,8 @@ function validarUsuarioPorRol(
         ]);
     }
 
-    if ($rolesRequeridosNormalizados === ['medico'] && $idEmpleado === null) {
+    $rolesCoincidentes = array_values(array_intersect($roles, $rolesRequeridosNormalizados));
+    if ($rolesCoincidentes === ['medico'] && $idEmpleado === null) {
         responderJson(403, [
             'exito' => false,
             'codigo' => 'MEDICO_NO_VINCULADO',
@@ -467,16 +490,17 @@ function calcularEdad(?string $fechaNacimiento): ?int
 function etiquetaEstadoCita(string $estado): string
 {
     $e = strtolower(trim($estado));
-    if (in_array($e, ['pendiente', 'confirmada', 'en_progreso', 'programada'], true)) {
-        return 'Programada';
-    }
-    if (in_array($e, ['completada', 'atendida'], true)) {
-        return 'Atendida';
-    }
-    if (in_array($e, ['cancelada', 'inasistencia'], true)) {
-        return 'Cancelada';
-    }
-    return ucfirst($estado);
+    $mapa = [
+        'pendiente' => 'Pendiente',
+        'confirmada' => 'Confirmada',
+        'en_progreso' => 'En progreso',
+        'programada' => 'Programada',
+        'completada' => 'Atendida',
+        'atendida' => 'Atendida',
+        'cancelada' => 'Cancelada',
+        'inasistencia' => 'No asistió',
+    ];
+    return $mapa[$e] ?? ucfirst($estado);
 }
 
 function nombreDiaCorto(int $diaSemana): string
