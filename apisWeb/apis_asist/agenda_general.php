@@ -187,7 +187,7 @@ try {
         : null;
     $lapsoFiltro = isset($entrada['lapso']) && trim((string) $entrada['lapso']) !== ''
         ? strtolower(trim((string) $entrada['lapso']))
-        : null;
+        : (($fechaFiltro === null && $fechaDesde === null && $fechaHasta === null) ? 'hoy' : 'todas');
     $idEspecialidadFiltro = enteroPositivo($entrada['id_especialidad'] ?? null);
     $idMedicoFiltro = enteroPositivo($entrada['id_medico'] ?? null);
     $estadoFiltro = isset($entrada['estado']) && trim((string) $entrada['estado']) !== ''

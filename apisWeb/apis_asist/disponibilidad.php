@@ -32,6 +32,7 @@ try {
     $fecha = isset($entrada['fecha']) && trim((string) $entrada['fecha']) !== ''
         ? trim((string) $entrada['fecha'])
         : date('Y-m-d');
+    $excluirIdCita = enteroPositivo($entrada['excluir_cita'] ?? null);
 
     if ($idEmpleado === null || $idEmpleado <= 0) {
         cerrarBD($conexion);
@@ -120,7 +121,29 @@ try {
     }
     mysqli_stmt_close($stmtHor);
 
+    // Días de atención activos del médico (ISO-8601: 1=Lun .. 7=Dom)
+    $stmtDias = mysqli_prepare(
+        $conexion,
+        "SELECT DISTINCT h.dia_semana
+         FROM horario_atencion h
+         LEFT JOIN consultorio co ON co.id_consultorio = h.id_consultorio
+         WHERE h.id_empleado = ?
+           AND h.activo = 1
+           AND (h.vigencia_hasta IS NULL OR h.vigencia_hasta >= CURDATE())
+           AND (h.id_consultorio IS NULL OR co.activo = 1)
+         ORDER BY h.dia_semana ASC"
+    );
+    mysqli_stmt_bind_param($stmtDias, 'i', $idEmpleado);
+    mysqli_stmt_execute($stmtDias);
+    $resDias = mysqli_stmt_get_result($stmtDias);
+    $diasAtencion = [];
+    while ($dRow = mysqli_fetch_assoc($resDias)) {
+        $diasAtencion[] = (int) $dRow['dia_semana'];
+    }
+    mysqli_stmt_close($stmtDias);
+
     // 3. Citas del día (del médico o en alguno de sus consultorios asignados)
+    // Solo estados que efectivamente ocupan el bloque (cancelada e inasistencia dejan libre el horario)
     $stmtCitas = mysqli_prepare(
         $conexion,
         "SELECT
@@ -150,7 +173,7 @@ try {
          INNER JOIN tipo_atencion ta ON ta.id_tipo_atencion = c.id_tipo_atencion
          LEFT JOIN consultorio co ON co.id_consultorio = c.id_consultorio
          WHERE c.inicio < ? AND c.fin > ?
-           AND c.estado IN ('pendiente', 'confirmada', 'en_progreso', 'completada', 'inasistencia')
+           AND c.estado IN ('pendiente', 'confirmada', 'en_progreso', 'completada')
          ORDER BY c.inicio ASC"
     );
     mysqli_stmt_bind_param($stmtCitas, 'ss', $finDia, $inicioDia);
@@ -249,39 +272,46 @@ try {
                     }
                 }
 
-                $item = [
-                    'hora' => $cursor->format('H:i'),
-                    'hora_fin' => $finSlot->format('H:i'),
-                    'inicio' => $inicioStr,
-                    'fin' => $finStr,
-                    'id_consultorio' => $idCons,
-                    'consultorio' => $consNombre,
-                    'consultorio_codigo' => $consCodigo,
-                    'estado_espacio' => 'disponible',
-                    'cita' => null,
-                    'bloqueo' => null
-                ];
+                 $item = [
+                     'hora' => $cursor->format('H:i'),
+                     'hora_fin' => $finSlot->format('H:i'),
+                     'inicio' => $inicioStr,
+                     'fin' => $finStr,
+                     'id_consultorio' => $idCons,
+                     'consultorio' => $consNombre,
+                     'consultorio_codigo' => $consCodigo,
+                     'estado_espacio' => 'disponible',
+                     'es_cita_actual' => false,
+                     'cita' => null,
+                     'bloqueo' => null
+                 ];
 
-                if ($citaEncontrada !== null) {
-                    $item['estado_espacio'] = 'ocupado';
-                    $item['cita'] = [
-                        'id_cita' => (int) $citaEncontrada['id_cita'],
-                        'id_paciente' => (int) $citaEncontrada['id_paciente'],
-                        'paciente' => trim((string) $citaEncontrada['paciente_nombre']),
-                        'curp' => $citaEncontrada['paciente_curp'] ?? '',
-                        'telefono' => $citaEncontrada['paciente_telefono'] ?? '—',
-                        'edad' => calcularEdad($citaEncontrada['paciente_fecha_nacimiento']),
-                        'tipo_atencion' => (string) $citaEncontrada['tipo_atencion'],
-                        'motivo' => (string) ($citaEncontrada['motivo'] ?: $citaEncontrada['tipo_atencion']),
-                        'estado' => (string) $citaEncontrada['estado'],
-                        'estado_etiqueta' => etiquetaEstadoCita((string) $citaEncontrada['estado']),
-                        'reagendada' => (int) ($citaEncontrada['reagendada'] ?? 0) === 1,
-                        'veces_reagendada' => (int) ($citaEncontrada['veces_reagendada'] ?? 0),
-                        'inicio_anterior' => $citaEncontrada['inicio_anterior'],
-                        'notas_internas' => $esSoloMedico ? (string) ($citaEncontrada['notas_internas'] ?? '') : null
-                    ];
-                    $contOcupados++;
-                } elseif ($bloqueoEncontrado !== null) {
+                 if ($citaEncontrada !== null) {
+                     $esCitaActual = ($excluirIdCita !== null && (int) $citaEncontrada['id_cita'] === $excluirIdCita);
+                     $item['es_cita_actual'] = $esCitaActual;
+                     $item['estado_espacio'] = $esCitaActual ? 'actual' : 'ocupado';
+                     $item['cita'] = [
+                         'id_cita' => (int) $citaEncontrada['id_cita'],
+                         'id_paciente' => (int) $citaEncontrada['id_paciente'],
+                         'paciente' => trim((string) $citaEncontrada['paciente_nombre']),
+                         'curp' => $citaEncontrada['paciente_curp'] ?? '',
+                         'telefono' => $citaEncontrada['paciente_telefono'] ?? '—',
+                         'edad' => calcularEdad($citaEncontrada['paciente_fecha_nacimiento']),
+                         'tipo_atencion' => (string) $citaEncontrada['tipo_atencion'],
+                         'motivo' => (string) ($citaEncontrada['motivo'] ?: $citaEncontrada['tipo_atencion']),
+                         'estado' => (string) $citaEncontrada['estado'],
+                         'estado_etiqueta' => etiquetaEstadoCita((string) $citaEncontrada['estado']),
+                         'reagendada' => (int) ($citaEncontrada['reagendada'] ?? 0) === 1,
+                         'veces_reagendada' => (int) ($citaEncontrada['veces_reagendada'] ?? 0),
+                         'inicio_anterior' => $citaEncontrada['inicio_anterior'],
+                         'notas_internas' => $esSoloMedico ? (string) ($citaEncontrada['notas_internas'] ?? '') : null
+                     ];
+                     if ($esCitaActual) {
+                         $contDisponibles++;
+                     } else {
+                         $contOcupados++;
+                     }
+                 } elseif ($bloqueoEncontrado !== null) {
                     $item['estado_espacio'] = 'bloqueado';
                     $item['bloqueo'] = [
                         'id_bloqueo' => (int) $bloqueoEncontrado['id_bloqueo'],
@@ -318,6 +348,7 @@ try {
         'exito' => true,
         'fecha' => $fecha,
         'dia_semana' => $diaSemana,
+        'dias_atencion' => $diasAtencion,
         'medico' => [
             'id_empleado' => (int) $medico['id_empleado'],
             'nombre' => trim((string) $medico['nombre']),

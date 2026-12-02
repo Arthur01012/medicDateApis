@@ -6,8 +6,8 @@ declare(strict_types=1);
  * Ruta: apisWeb/apis_asist/gestionar_cita.php
  * Acciones:
  *  - accion = 'cambiar_estado' (pendiente, confirmada, en_progreso, completada, cancelada, inasistencia)
- *  - accion = 'reagendar' (valida disponibilidad transaccionalmente, marca reagendada=1, guarda inicio_anterior)
- *  - accion = 'crear' (registra cita desde espacio libre en web con validación transaccional)
+ *  - accion = 'reagendar' (selección estricta por bloque definido igual que app móvil, libera atómicamente el bloque previo)
+ *  - accion = 'crear' (registra cita desde espacio libre alineada al bloque de horario)
  * Conexión: Procedimental (mysqli_*).
  */
 
@@ -19,6 +19,7 @@ function verificarConflictoHorarioCita(
     mysqli $conexion,
     int $idEmpleado,
     ?int $idConsultorio,
+    ?int $idPaciente,
     string $inicio,
     string $fin,
     ?int $excluirIdCita = null
@@ -37,24 +38,132 @@ function verificarConflictoHorarioCita(
         return 'El horario seleccionado coincide con un bloqueo: ' . ($bloq['motivo'] ?: 'Horario bloqueado') . '.';
     }
 
-    // 2. Verificar conflicto con otra cita activa del mismo médico o consultorio
-    $sqlCita = "SELECT id_cita FROM cita
+    // 2. Verificar conflicto con otra cita activa del mismo médico, consultorio o paciente
+    $sqlCita = "SELECT id_cita, id_empleado, id_paciente, id_consultorio
+                FROM cita
                 WHERE inicio < ? AND fin > ?
                   AND estado IN ('pendiente', 'confirmada', 'en_progreso')
-                  AND (id_empleado = ? OR (? IS NOT NULL AND id_consultorio = ?))"
+                  AND (
+                      id_empleado = ?
+                      OR (? IS NOT NULL AND id_consultorio = ?)
+                      OR (? IS NOT NULL AND id_paciente = ?)
+                  )"
                 . ($excluirIdCita !== null ? ' AND id_cita <> ?' : '')
                 . " LIMIT 1 FOR UPDATE";
     $stmtC = mysqli_prepare($conexion, $sqlCita);
     if ($excluirIdCita !== null) {
-        mysqli_stmt_bind_param($stmtC, 'ssiiii', $fin, $inicio, $idEmpleado, $idConsultorio, $idConsultorio, $excluirIdCita);
+        mysqli_stmt_bind_param(
+            $stmtC,
+            'ssiiiiii',
+            $fin,
+            $inicio,
+            $idEmpleado,
+            $idConsultorio,
+            $idConsultorio,
+            $idPaciente,
+            $idPaciente,
+            $excluirIdCita
+        );
     } else {
-        mysqli_stmt_bind_param($stmtC, 'ssiii', $fin, $inicio, $idEmpleado, $idConsultorio, $idConsultorio);
+        mysqli_stmt_bind_param(
+            $stmtC,
+            'ssiiiii',
+            $fin,
+            $inicio,
+            $idEmpleado,
+            $idConsultorio,
+            $idConsultorio,
+            $idPaciente,
+            $idPaciente
+        );
     }
     mysqli_stmt_execute($stmtC);
     $otra = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtC));
     mysqli_stmt_close($stmtC);
     if ($otra) {
-        return 'El horario seleccionado ya está ocupado por otra cita para ese médico o consultorio.';
+        if ($idPaciente !== null && (int) $otra['id_paciente'] === $idPaciente && (int) $otra['id_empleado'] !== $idEmpleado) {
+            return 'El paciente ya tiene otra cita activa registrada en ese mismo bloque horario.';
+        }
+        return 'El bloque horario seleccionado ya está ocupado por otra cita para ese médico o consultorio.';
+    }
+
+    return null;
+}
+
+/**
+ * Valida que la fecha y hora correspondan exactamente a un bloque definido del horario_atencion
+ * activo del médico (homologado con apisMovile/reservar_cita.php: bloques uniformes alineados al intervalo).
+ *
+ * @return array{intervalo: int, id_consultorio: int|null}|null
+ */
+function resolverBloqueHorarioMedico(
+    mysqli $conexion,
+    int $idMedico,
+    string $fecha,
+    string $horaLimpia,
+    ?int $idConsultorioPreferido = null
+): ?array {
+    $dtFecha = DateTimeImmutable::createFromFormat('!Y-m-d', $fecha);
+    if (!$dtFecha) {
+        return null;
+    }
+    $diaSemana = (int) $dtFecha->format('N');
+
+    $stmtHor = mysqli_prepare(
+        $conexion,
+        "SELECT h.id_horario, h.id_consultorio, h.hora_inicio, h.hora_fin, h.intervalo_minutos
+         FROM horario_atencion h
+         LEFT JOIN consultorio co ON co.id_consultorio = h.id_consultorio
+         WHERE h.id_empleado = ?
+           AND h.dia_semana = ?
+           AND h.activo = 1
+           AND h.vigencia_desde <= ?
+           AND (h.vigencia_hasta IS NULL OR h.vigencia_hasta >= ?)
+           AND (h.id_consultorio IS NULL OR co.activo = 1)
+         ORDER BY h.hora_inicio ASC, h.id_horario ASC
+         FOR UPDATE"
+    );
+    mysqli_stmt_bind_param($stmtHor, 'iiss', $idMedico, $diaSemana, $fecha, $fecha);
+    mysqli_stmt_execute($stmtHor);
+    $resHor = mysqli_stmt_get_result($stmtHor);
+    $horarios = [];
+    while ($h = mysqli_fetch_assoc($resHor)) {
+        $horarios[] = $h;
+    }
+    mysqli_stmt_close($stmtHor);
+
+    if (count($horarios) === 0) {
+        return null;
+    }
+
+    $segundosHora = ((int) substr($horaLimpia, 0, 2) * 3600)
+        + ((int) substr($horaLimpia, 3, 2) * 60)
+        + (int) substr($horaLimpia, 6, 2);
+    if ($segundosHora % 60 !== 0) {
+        return null;
+    }
+    $minutoInicio = intdiv($segundosHora, 60);
+
+    foreach ($horarios as $h) {
+        if ($idConsultorioPreferido !== null && $h['id_consultorio'] !== null && (int) $h['id_consultorio'] !== $idConsultorioPreferido) {
+            continue;
+        }
+        $intervalo = max(15, (int) ($h['intervalo_minutos'] ?? 30));
+        $hIni = (string) $h['hora_inicio'];
+        $hFin = (string) $h['hora_fin'];
+        $minIniHor = ((int) substr($hIni, 0, 2) * 60) + (int) substr($hIni, 3, 2);
+        $minFinHor = ((int) substr($hFin, 0, 2) * 60) + (int) substr($hFin, 3, 2);
+
+        if (
+            $minutoInicio >= $minIniHor
+            && ($minutoInicio + $intervalo) <= $minFinHor
+            && (($minutoInicio - $minIniHor) % $intervalo) === 0
+        ) {
+            return [
+                'intervalo' => $intervalo,
+                'id_consultorio' => $h['id_consultorio'] !== null ? (int) $h['id_consultorio'] : null,
+            ];
+        }
     }
 
     return null;
@@ -153,6 +262,7 @@ try {
                 $conexion,
                 (int) $cita['id_empleado'],
                 $cita['id_consultorio'] !== null ? (int) $cita['id_consultorio'] : null,
+                (int) $cita['id_paciente'],
                 (string) $cita['inicio'],
                 (string) $cita['fin'],
                 $idCita
@@ -243,7 +353,7 @@ try {
     }
 
     // =========================================================================
-    // 2. REAGENDAR CITA
+    // 2. REAGENDAR CITA (POR BLOQUE DEFINIDO HOMOLOGADO CON MÓVIL, ATÓMICO)
     // =========================================================================
     if ($accion === 'reagendar') {
         $idCita = enteroPositivo($entrada['id_cita'] ?? null);
@@ -258,7 +368,7 @@ try {
             responderJson(422, [
                 'exito' => false,
                 'codigo' => 'DATOS_REAGENDAMIENTO_INVALIDOS',
-                'mensaje' => 'Indica la cita, la nueva fecha (YYYY-MM-DD) y la nueva hora (HH:MM).'
+                'mensaje' => 'Selecciona una fecha válida y un bloque horario disponible para reagendar.'
             ]);
         }
 
@@ -269,9 +379,8 @@ try {
         $stmt = mysqli_prepare(
             $conexion,
             "SELECT c.id_cita, c.id_paciente, c.id_empleado, c.id_consultorio, c.id_tipo_atencion,
-                    c.inicio, c.fin, c.estado, ta.duracion_minutos
+                    c.inicio, c.fin, c.estado
              FROM cita c
-             INNER JOIN tipo_atencion ta ON ta.id_tipo_atencion = c.id_tipo_atencion
              WHERE c.id_cita = ?
              FOR UPDATE"
         );
@@ -301,7 +410,6 @@ try {
         }
 
         $idMedicoFinal = $nuevoIdMedico ?? (int) $cita['id_empleado'];
-        $duracion = max(15, (int) ($cita['duracion_minutos'] ?? 30));
         $inicioObj = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $nuevaFecha . ' ' . $horaLimpia);
         if (!$inicioObj) {
             mysqli_rollback($conexion);
@@ -309,45 +417,53 @@ try {
             responderJson(422, [
                 'exito' => false,
                 'codigo' => 'HORA_INVALIDA',
-                'mensaje' => 'La hora seleccionada no es válida.'
+                'mensaje' => 'El bloque de hora seleccionado no es válido.'
             ]);
         }
-        $finObj = $inicioObj->modify('+' . $duracion . ' minutes');
-        $inicioNuevo = $inicioObj->format('Y-m-d H:i:s');
-        $finNuevo = $finObj->format('Y-m-d H:i:s');
 
-        // Resolver consultorio desde horario_atencion del médico para ese día/hora si no se envió
-        $diaSemana = (int) $inicioObj->format('N');
-        $stmtHor = mysqli_prepare(
-            $conexion,
-            "SELECT id_consultorio
-             FROM horario_atencion
-             WHERE id_empleado = ? AND dia_semana = ? AND activo = 1
-               AND vigencia_desde <= ? AND (vigencia_hasta IS NULL OR vigencia_hasta >= ?)
-               AND hora_inicio <= ? AND hora_fin >= ?
-             ORDER BY id_consultorio ASC
-             LIMIT 1"
-        );
-        $horaFinStr = $finObj->format('H:i:s');
-        mysqli_stmt_bind_param($stmtHor, 'iissss', $idMedicoFinal, $diaSemana, $nuevaFecha, $nuevaFecha, $horaLimpia, $horaFinStr);
-        mysqli_stmt_execute($stmtHor);
-        $horRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtHor));
-        mysqli_stmt_close($stmtHor);
-
-        if (!$horRow) {
+        $bloque = resolverBloqueHorarioMedico($conexion, $idMedicoFinal, $nuevaFecha, $horaLimpia, $nuevoIdConsultorio);
+        if ($bloque === null) {
             mysqli_rollback($conexion);
             cerrarBD($conexion);
             responderJson(422, [
                 'exito' => false,
-                'codigo' => 'FUERA_DE_HORARIO',
-                'mensaje' => 'El horario elegido está fuera de la jornada de atención configurada para ese médico.'
+                'codigo' => 'BLOQUE_NO_VALIDO',
+                'mensaje' => 'Selecciona uno de los intervalos de horario disponibles configurados para el médico.'
             ]);
         }
 
-        $idConsFinal = $nuevoIdConsultorio
-            ?? ($horRow['id_consultorio'] !== null ? (int) $horRow['id_consultorio'] : ($cita['id_consultorio'] !== null ? (int) $cita['id_consultorio'] : null));
+        // Homologado con móvil: la cita ocupa exactamente 1 bloque uniforme ($bloque['intervalo'], p. ej. 30 min)
+        $duracionBloque = (int) $bloque['intervalo'];
+        $finObj = $inicioObj->modify('+' . $duracionBloque . ' minutes');
+        $inicioNuevo = $inicioObj->format('Y-m-d H:i:s');
+        $finNuevo = $finObj->format('Y-m-d H:i:s');
+        $idConsFinal = $nuevoIdConsultorio ?? $bloque['id_consultorio'];
 
-        $conflicto = verificarConflictoHorarioCita($conexion, $idMedicoFinal, $idConsFinal, $inicioNuevo, $finNuevo, $idCita);
+        // Si el médico y el inicio son exactamente los mismos y ya está activa, evitar duplicar historial innecesario
+        if (
+            $idMedicoFinal === (int) $cita['id_empleado']
+            && $inicioNuevo === (string) $cita['inicio']
+            && $finNuevo === (string) $cita['fin']
+            && in_array((string) $cita['estado'], ['pendiente', 'confirmada', 'en_progreso'], true)
+        ) {
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'MISMO_BLOQUE',
+                'mensaje' => 'La cita ya se encuentra programada en ese mismo bloque horario. Elige un bloque diferente.'
+            ]);
+        }
+
+        $conflicto = verificarConflictoHorarioCita(
+            $conexion,
+            $idMedicoFinal,
+            $idConsFinal,
+            (int) $cita['id_paciente'],
+            $inicioNuevo,
+            $finNuevo,
+            $idCita
+        );
         if ($conflicto !== null) {
             mysqli_rollback($conexion);
             cerrarBD($conexion);
@@ -362,6 +478,7 @@ try {
         $inicioAnterior = (string) $cita['inicio'];
         $motivoDb = $motivoReag !== '' ? $motivoReag : 'Reagendada desde agenda general por recepción.';
 
+        // UPDATE atómico sobre la misma fila: libera por completo el bloque anterior y ocupa únicamente [inicioNuevo, finNuevo)
         $stmtUpd = mysqli_prepare(
             $conexion,
             "UPDATE cita
@@ -424,6 +541,7 @@ try {
             'mensaje' => 'Cita reagendada correctamente.',
             'id_cita' => $idCita,
             'inicio' => $inicioNuevo,
+            'fin' => $finNuevo,
             'inicio_anterior' => $inicioAnterior,
             'reagendada' => true
         ]);
@@ -446,7 +564,7 @@ try {
             responderJson(422, [
                 'exito' => false,
                 'codigo' => 'CAMPOS_REQUERIDOS',
-                'mensaje' => 'Completa paciente, médico, tipo de atención, fecha y hora.'
+                'mensaje' => 'Completa paciente, médico, tipo de atención, fecha y bloque de hora.'
             ]);
         }
 
@@ -454,7 +572,7 @@ try {
 
         mysqli_begin_transaction($conexion);
 
-        $stmtTa = mysqli_prepare($conexion, "SELECT duracion_minutos, costo_base, nombre FROM tipo_atencion WHERE id_tipo_atencion = ? AND activo = 1 LIMIT 1");
+        $stmtTa = mysqli_prepare($conexion, "SELECT costo_base, nombre FROM tipo_atencion WHERE id_tipo_atencion = ? AND activo = 1 LIMIT 1");
         mysqli_stmt_bind_param($stmtTa, 'i', $idTipoAtencion);
         mysqli_stmt_execute($stmtTa);
         $ta = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtTa));
@@ -470,39 +588,35 @@ try {
             ]);
         }
 
-        $duracion = max(15, (int) $ta['duracion_minutos']);
         $inicioObj = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $fecha . ' ' . $horaLimpia);
-        $finObj = $inicioObj->modify('+' . $duracion . ' minutes');
-        $inicioStr = $inicioObj->format('Y-m-d H:i:s');
-        $finStr = $finObj->format('Y-m-d H:i:s');
-        $diaSemana = (int) $inicioObj->format('N');
-
-        $stmtHor = mysqli_prepare(
-            $conexion,
-            "SELECT id_consultorio FROM horario_atencion
-             WHERE id_empleado = ? AND dia_semana = ? AND activo = 1
-               AND vigencia_desde <= ? AND (vigencia_hasta IS NULL OR vigencia_hasta >= ?)
-               AND hora_inicio <= ? AND hora_fin >= ?
-             LIMIT 1"
-        );
-        $horaFinStr = $finObj->format('H:i:s');
-        mysqli_stmt_bind_param($stmtHor, 'iissss', $idMedico, $diaSemana, $fecha, $fecha, $horaLimpia, $horaFinStr);
-        mysqli_stmt_execute($stmtHor);
-        $horRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtHor));
-        mysqli_stmt_close($stmtHor);
-
-        if (!$horRow) {
+        if (!$inicioObj) {
             mysqli_rollback($conexion);
             cerrarBD($conexion);
             responderJson(422, [
                 'exito' => false,
-                'codigo' => 'FUERA_DE_HORARIO',
-                'mensaje' => 'La hora seleccionada está fuera del horario de atención del médico.'
+                'codigo' => 'HORA_INVALIDA',
+                'mensaje' => 'El bloque de hora seleccionado no es válido.'
             ]);
         }
 
-        $idConsFinal = $idConsultorio ?? ($horRow['id_consultorio'] !== null ? (int) $horRow['id_consultorio'] : null);
-        $conflicto = verificarConflictoHorarioCita($conexion, $idMedico, $idConsFinal, $inicioStr, $finStr, null);
+        $bloque = resolverBloqueHorarioMedico($conexion, $idMedico, $fecha, $horaLimpia, $idConsultorio);
+        if ($bloque === null) {
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'BLOQUE_NO_VALIDO',
+                'mensaje' => 'La hora seleccionada no corresponde a un bloque válido del horario de atención del médico.'
+            ]);
+        }
+
+        $duracionBloque = (int) $bloque['intervalo'];
+        $finObj = $inicioObj->modify('+' . $duracionBloque . ' minutes');
+        $inicioStr = $inicioObj->format('Y-m-d H:i:s');
+        $finStr = $finObj->format('Y-m-d H:i:s');
+        $idConsFinal = $idConsultorio ?? $bloque['id_consultorio'];
+
+        $conflicto = verificarConflictoHorarioCita($conexion, $idMedico, $idConsFinal, $idPaciente, $inicioStr, $finStr, null);
         if ($conflicto !== null) {
             mysqli_rollback($conexion);
             cerrarBD($conexion);
@@ -570,6 +684,13 @@ try {
         'mensaje' => $e->getMessage()
     ]);
 } catch (Throwable $e) {
+    if (isset($conexion) && $conexion instanceof mysqli) {
+        try {
+            mysqli_rollback($conexion);
+            cerrarBD($conexion);
+        } catch (Throwable $ignored) {
+        }
+    }
     error_log('Error en apis_asist/gestionar_cita.php: ' . $e->getMessage());
     responderJson(500, [
         'exito' => false,

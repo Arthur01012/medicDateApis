@@ -367,13 +367,14 @@ try {
         ]);
     }
 
-    // --- C) GUARDAR BLOQUEO DE HORARIO (COMIDAS, GUARDIAS, TEMPORADAS, CAPACITACIÓN) ---
+    // --- C) GUARDAR BLOQUEO DE HORARIO (EXCLUSIVAMENTE AGENDA PERSONAL DEL MÉDICO AUTENTICADO) ---
     if ($accion === 'guardar_bloqueo') {
         $idBloqueo = enteroPositivo($entrada['id_bloqueo'] ?? null);
         $inicio = normalizarFechaHoraBloqueo((string) ($entrada['inicio'] ?? ''));
         $fin = normalizarFechaHoraBloqueo((string) ($entrada['fin'] ?? ''));
         $motivo = trim((string) ($entrada['motivo'] ?? ''));
-        $idConsultorio = enteroPositivo($entrada['id_consultorio'] ?? null);
+        // Restricción de negocio: el médico bloquea únicamente su agenda personal (nunca consultorios compartidos)
+        $idConsultorio = null;
 
         if ($inicio === null || $fin === null || $motivo === '') {
             cerrarBD($conexion);

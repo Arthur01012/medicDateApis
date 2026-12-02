@@ -134,6 +134,7 @@ function formatearFilaConsejo(array $fila): array
 
 try {
     $conexion = conectarBD();
+    sincronizarZonaHorariaBD($conexion);
     $entrada = leerEntradaApi();
 
     $modo = strtolower(trim((string) ($entrada['modo'] ?? 'publico')));
@@ -150,6 +151,7 @@ try {
     sincronizarVigenciaPublicaciones($conexion);
 
     $tiposPublicacion = obtenerTiposPublicacion($conexion, false);
+    $tiposPublicacionTodos = $modo === 'admin' ? obtenerTiposPublicacion($conexion, true) : $tiposPublicacion;
 
     // 1. Consulta de detalle individual (?id_contenido=X)
     if ($idContenido !== null) {
@@ -198,11 +200,15 @@ try {
             ]);
         }
 
-        responderJson(200, [
+        $respDetalle = [
             'exito' => true,
             'tipos_publicacion' => $tiposPublicacion,
             'publicacion' => formatearFilaConsejo($fila)
-        ]);
+        ];
+        if ($modo === 'admin') {
+            $respDetalle['tipos_publicacion_todos'] = $tiposPublicacionTodos;
+        }
+        responderJson(200, $respDetalle);
     }
 
     // 2. Consulta de listado (público o administrador)
@@ -270,6 +276,7 @@ try {
     ];
 
     if ($usuarioAdmin !== null) {
+        $respuesta['tipos_publicacion_todos'] = $tiposPublicacionTodos;
         $respuesta['usuario'] = [
             'id_usuario' => $usuarioAdmin['id_usuario'],
             'nombre' => $usuarioAdmin['nombre_completo'],

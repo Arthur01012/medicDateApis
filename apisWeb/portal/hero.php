@@ -62,6 +62,16 @@ if ($accion === 'guardar') {
     }
 
     if ($idSlide > 0) {
+        if ($imagenRuta === '') {
+            $stmtPrev = mysqli_prepare($conexion, "SELECT imagen_ruta FROM hero_slide WHERE id_slide = ? LIMIT 1");
+            mysqli_stmt_bind_param($stmtPrev, 'i', $idSlide);
+            mysqli_stmt_execute($stmtPrev);
+            $filaPrev = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtPrev));
+            mysqli_stmt_close($stmtPrev);
+            if ($filaPrev && !empty($filaPrev['imagen_ruta'])) {
+                $imagenRuta = (string) $filaPrev['imagen_ruta'];
+            }
+        }
         $stmt = mysqli_prepare($conexion, "UPDATE hero_slide
             SET titulo = ?, texto = ?, boton_texto = ?, enlace = ?, imagen_ruta = ?, color_fondo = ?, orden = ?, activo = ?
             WHERE id_slide = ?");

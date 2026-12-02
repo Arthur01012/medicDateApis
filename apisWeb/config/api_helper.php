@@ -1,7 +1,28 @@
 <?php
 declare(strict_types=1);
 
+date_default_timezone_set('America/Mexico_City');
+
 require_once __DIR__ . '/conexion.php';
+
+/**
+ * Sincroniza la zona horaria de la sesión MySQL con America/Mexico_City
+ * para que NOW() y CURDATE() coincidan exactamente con PHP.
+ */
+function sincronizarZonaHorariaBD(mysqli $conexion): void
+{
+    static $offsetSql = null;
+    if ($offsetSql === null) {
+        $tz = new DateTimeZone('America/Mexico_City');
+        $seg = $tz->getOffset(new DateTimeImmutable('now', $tz));
+        $signo = $seg >= 0 ? '+' : '-';
+        $abs = abs($seg);
+        $horas = intdiv($abs, 3600);
+        $mins = intdiv($abs % 3600, 60);
+        $offsetSql = sprintf('%s%02d:%02d', $signo, $horas, $mins);
+    }
+    @mysqli_query($conexion, "SET time_zone = '" . $offsetSql . "'");
+}
 
 /**
  * Roles autorizados para acceder a los módulos privados del sistema web.
@@ -249,6 +270,7 @@ function validarUsuarioPorRol(
     array $entrada = [],
     ?string $codigoPermisoRequerido = null
 ): array {
+    sincronizarZonaHorariaBD($conexion);
     $token = obtenerTokenSesion($entrada);
 
     if ($token === null || $token === '') {

@@ -79,13 +79,14 @@ function normalizarFechaHoraApi(?string $cruda, bool $finDeDiaSiSoloFecha = fals
 
 function esRutaImagenNoticiaSegura(string $ruta): bool
 {
-    if ($ruta === '') {
+    $limpia = ltrim(trim($ruta), '/');
+    if ($limpia === '') {
         return true;
     }
-    if (str_contains($ruta, '..') || str_contains($ruta, '\\')) {
+    if (str_contains($limpia, '..') || str_contains($limpia, '\\')) {
         return false;
     }
-    return preg_match('#^img/noticias/[A-Za-z0-9_\-]+\.(jpg|jpeg|png|webp)$#i', $ruta) === 1;
+    return preg_match('#^img/noticias/[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp)$#i', $limpia) === 1;
 }
 
 try {
@@ -230,6 +231,49 @@ try {
     }
 
     // =========================================================================
+    // 2.B REACTIVAR TIPO DE PUBLICACIÓN PREVIAMENTE DESACTIVADO
+    // =========================================================================
+    if ($accion === 'activar_tipo') {
+        $idTipo = enteroPositivo($entrada['id_tipo_publicacion'] ?? null);
+        if ($idTipo === null) {
+            cerrarBD($conexion);
+            responderJson(422, [
+                'exito' => false,
+                'codigo' => 'ID_TIPO_REQUERIDO',
+                'mensaje' => 'Indica el tipo de publicación a activar.'
+            ]);
+        }
+
+        $stmtVer = mysqli_prepare($conexion, "SELECT id_tipo_publicacion, nombre FROM tipo_publicacion WHERE id_tipo_publicacion = ? LIMIT 1");
+        mysqli_stmt_bind_param($stmtVer, 'i', $idTipo);
+        mysqli_stmt_execute($stmtVer);
+        $tipoRow = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
+        mysqli_stmt_close($stmtVer);
+
+        if (!$tipoRow) {
+            cerrarBD($conexion);
+            responderJson(404, [
+                'exito' => false,
+                'codigo' => 'TIPO_NO_ENCONTRADO',
+                'mensaje' => 'No se encontró el tipo de publicación.'
+            ]);
+        }
+
+        $stmtAct = mysqli_prepare($conexion, "UPDATE tipo_publicacion SET activo = 1 WHERE id_tipo_publicacion = ?");
+        mysqli_stmt_bind_param($stmtAct, 'i', $idTipo);
+        mysqli_stmt_execute($stmtAct);
+        mysqli_stmt_close($stmtAct);
+
+        registrarAuditoria($conexion, $idUsuario, 'consejos_noticias', 'activar_tipo_publicacion', 'tipo_publicacion', (string) $idTipo, 'correcto', 'Tipo reactivado: ' . $tipoRow['nombre']);
+        cerrarBD($conexion);
+
+        responderJson(200, [
+            'exito' => true,
+            'mensaje' => 'Tipo de publicación activado nuevamente.'
+        ]);
+    }
+
+    // =========================================================================
     // 3. ELIMINAR PUBLICACIÓN
     // =========================================================================
     if ($accion === 'eliminar') {
@@ -285,7 +329,11 @@ try {
     $titulo = trim((string) ($entrada['titulo'] ?? ''));
     $resumen = trim((string) ($entrada['resumen'] ?? ''));
     $contenido = trim((string) ($entrada['contenido'] ?? ($entrada['cuerpo'] ?? '')));
-    $imagenRuta = trim((string) ($entrada['imagen_ruta'] ?? ''));
+    $imagenRuta = ltrim(trim((string) ($entrada['imagen_ruta'] ?? '')), '/');
+    $quitarImagen = filter_var($entrada['quitar_imagen'] ?? false, FILTER_VALIDATE_BOOLEAN);
+    if ($quitarImagen) {
+        $imagenRuta = '';
+    }
     $fechaPubRaw = trim((string) ($entrada['fecha_publicacion'] ?? ($entrada['fecha'] ?? '')));
     $fechaBajaRaw = trim((string) ($entrada['fecha_baja'] ?? ''));
 
@@ -381,38 +429,51 @@ try {
         }
     }
 
-    // Calcular estado según publicación activa y ventana de fechas (usando NOW() de MySQL para consistencia)
+    // Calcular estado según publicación activa y ventana de fechas (con tolerancia de 90s para publicación inmediata sin latencia)
     $publicada = filter_var($entrada['publicada'] ?? true, FILTER_VALIDATE_BOOLEAN);
     $ahoraRes = mysqli_query($conexion, "SELECT NOW() AS ahora");
     $ahoraFila = $ahoraRes ? mysqli_fetch_assoc($ahoraRes) : null;
+    if ($ahoraRes) {
+        mysqli_free_result($ahoraRes);
+    }
     $ahoraBd = (string) ($ahoraFila['ahora'] ?? date('Y-m-d H:i:s'));
+    $tsAhora = strtotime($ahoraBd) ?: time();
+    $umbralProgramado = date('Y-m-d H:i:s', $tsAhora + 90);
 
     if (!$publicada) {
         $estadoBd = 'borrador';
     } elseif ($fechaBaja !== null && $fechaBaja <= $ahoraBd) {
         $estadoBd = 'archivado';
-    } elseif ($fechaPublicacion > $ahoraBd) {
+    } elseif ($fechaPublicacion > $umbralProgramado) {
         $estadoBd = 'programado';
     } else {
         $estadoBd = 'publicado';
+        if ($fechaPublicacion > $ahoraBd) {
+            $fechaPublicacion = $ahoraBd;
+        }
     }
 
     $imagenDb = $imagenRuta !== '' ? $imagenRuta : null;
 
     if ($idContenido !== null) {
-        $stmtVer = mysqli_prepare($conexion, "SELECT id_contenido FROM contenido_informativo WHERE id_contenido = ? LIMIT 1");
+        $stmtVer = mysqli_prepare($conexion, "SELECT id_contenido, imagen_ruta FROM contenido_informativo WHERE id_contenido = ? LIMIT 1");
         mysqli_stmt_bind_param($stmtVer, 'i', $idContenido);
         mysqli_stmt_execute($stmtVer);
-        $existeRegistro = (bool) mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
+        $filaExistente = mysqli_fetch_assoc(mysqli_stmt_get_result($stmtVer));
         mysqli_stmt_close($stmtVer);
 
-        if (!$existeRegistro) {
+        if (!$filaExistente) {
             cerrarBD($conexion);
             responderJson(404, [
                 'exito' => false,
                 'codigo' => 'PUBLICACION_NO_ENCONTRADA',
                 'mensaje' => 'No se encontró la publicación que intentas editar.'
             ]);
+        }
+
+        // Si no se marcó quitar_imagen y no se envió una nueva ruta, conservar siempre la imagen previa almacenada
+        if (!$quitarImagen && $imagenDb === null && !empty($filaExistente['imagen_ruta'])) {
+            $imagenDb = ltrim(trim((string) $filaExistente['imagen_ruta']), '/');
         }
 
         $stmtUpd = mysqli_prepare(
