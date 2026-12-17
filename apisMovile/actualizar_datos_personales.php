@@ -1,56 +1,106 @@
 <?php
-// actualizar_datos_personales.php (el correo no se edita)
-
+// actualizar_datos_personales.php
 header("Content-Type: application/json; charset=UTF-8");
-require_once "config/conexion.php";
+header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+header("Pragma: no-cache");
 
-// Datos enviados en formato JSON desde Android (@Body)
-$jsonInput = file_get_contents("php://input");
-$data = json_decode($jsonInput, true);
+require_once __DIR__ . "/config/conexion.php";
 
-$idUsuario = isset($data['idUsuario']) ? intval($data['idUsuario']) : 0;
-$nombres = isset($data['nombres']) ? trim($data['nombres']) : '';
-$apellidoPaterno = isset($data['apellidoPaterno']) ? trim($data['apellidoPaterno']) : '';
-$apellidoMaterno = isset($data['apellidoMaterno']) ? trim($data['apellidoMaterno']) : '';
-$telefono = isset($data['telefono']) ? trim($data['telefono']) : '';
+$contenido = file_get_contents("php://input");
+$input = json_decode($contenido, true) ?: $_POST;
 
-// 1. Validaciones (el apellido materno es opcional)
-if ($idUsuario <= 0) {
+$idUsuario = intval($input['idUsuario'] ?? 0);
+$nombres = trim($input['nombres'] ?? '');
+$apellidoPaterno = trim($input['apellidoPaterno'] ?? '');
+$apellidoMaterno = trim($input['apellidoMaterno'] ?? '');
+$curp = trim($input['curp'] ?? '');
+$fechaNacimiento = trim($input['fechaNacimiento'] ?? '');
+$estado = trim($input['estado'] ?? '');
+$telefono = trim($input['telefono'] ?? '');
+$telefonoSecundario = trim($input['telefonoSecundario'] ?? '');
+$calle = trim($input['calle'] ?? '');
+$numero = trim($input['numero'] ?? '');
+$colonia = trim($input['colonia'] ?? '');
+$localidad = trim($input['localidad'] ?? '');
+$municipio = trim($input['municipio'] ?? '');
+$codigoPostal = trim($input['codigoPostal'] ?? '');
+$referencia = trim($input['referencia'] ?? '');
+$alergias = trim($input['alergias'] ?? '');
+$notasMedicas = trim($input['notasMedicas'] ?? '');
+
+if ($idUsuario <= 0 || empty($nombres) || empty($apellidoPaterno) || empty($telefono)) {
     http_response_code(400);
-    echo json_encode(["exito" => false, "mensaje" => "Debe enviar el id del usuario"], JSON_UNESCAPED_UNICODE);
-    exit;
-}
-if (empty($nombres) || empty($apellidoPaterno) || empty($telefono)) {
-    echo json_encode(["exito" => false, "mensaje" => "Completa todos los campos obligatorios"], JSON_UNESCAPED_UNICODE);
+    echo json_encode([
+        "exito" => false,
+        "mensaje" => "Nombres, apellido paterno y teléfono principal son obligatorios."
+    ], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
 try {
-    // 2. Buscamos la persona de ese usuario (solo cuentas activas con rol paciente)
-    $stmt = $pdo->prepare("SELECT u.id_persona
-                        FROM usuario u
-                        INNER JOIN usuario_rol ur ON ur.id_usuario = u.id_usuario
-                        INNER JOIN rol r ON r.id_rol = ur.id_rol
-                        WHERE u.id_usuario = ? AND r.nombre = 'paciente' AND u.estado = 'activa'");
-    $stmt->execute([$idUsuario]);
-    $usuario = $stmt->fetch();
+    $pdo->beginTransaction();
 
-    if (!$usuario) {
-        echo json_encode(["exito" => false, "mensaje" => "No se encontró la cuenta"], JSON_UNESCAPED_UNICODE);
+    // Obtener id_persona
+    $stUsr = $pdo->prepare("SELECT id_persona FROM usuario WHERE id_usuario = ? LIMIT 1");
+    $stUsr->execute([$idUsuario]);
+    $idPersona = $stUsr->fetchColumn();
+
+    if (!$idPersona) {
+        $pdo->rollBack();
+        echo json_encode(["exito" => false, "mensaje" => "Usuario no encontrado."]);
         exit;
     }
 
-    // 3. Actualizamos los datos personales
-    $stmt = $pdo->prepare("UPDATE persona
-                        SET nombres = ?, apellido_paterno = ?, apellido_materno = ?, telefono_principal = ?
-                        WHERE id_persona = ?");
-    $stmt->execute([$nombres, $apellidoPaterno, ($apellidoMaterno === '' ? null : $apellidoMaterno), $telefono, $usuario['id_persona']]);
+    // Actualizar persona
+    $stPer = $pdo->prepare(
+        "UPDATE persona SET
+            nombres = ?,
+            apellido_paterno = ?,
+            apellido_materno = ?,
+            fecha_nacimiento = NULLIF(?, ''),
+            telefono_principal = ?,
+            telefono_secundario = ?
+         WHERE id_persona = ?"
+    );
+    $stPer->execute([
+        $nombres,
+        $apellidoPaterno,
+        $apellidoMaterno,
+        $fechaNacimiento,
+        $telefono,
+        $telefonoSecundario,
+        $idPersona
+    ]);
 
-    echo json_encode(["exito" => true, "mensaje" => "Datos actualizados"], JSON_UNESCAPED_UNICODE);
+    // Actualizar paciente
+    $stPac = $pdo->prepare(
+        "UPDATE paciente SET
+            alergias = ?,
+            notas_medicas = ?
+         WHERE id_persona = ?"
+    );
+    $stPac->execute([
+        $alergias,
+        $notasMedicas,
+        $idPersona
+    ]);
+
+    $pdo->commit();
+
+    echo json_encode([
+        "exito" => true,
+        "mensaje" => "Datos personales actualizados correctamente."
+    ], JSON_UNESCAPED_UNICODE);
 
 } catch (Exception $e) {
-    error_log("Error al actualizar los datos personales: " . $e->getMessage());
+    if ($pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
+    error_log("Error al actualizar datos personales: " . $e->getMessage());
     http_response_code(500);
-    echo json_encode(["exito" => false, "mensaje" => "Error al actualizar los datos."], JSON_UNESCAPED_UNICODE);
+    echo json_encode([
+        "exito" => false,
+        "mensaje" => "No se pudieron actualizar los datos personales."
+    ], JSON_UNESCAPED_UNICODE);
 }
 ?>

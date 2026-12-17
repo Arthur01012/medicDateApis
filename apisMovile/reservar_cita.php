@@ -30,7 +30,7 @@ if (
     citasApiResponder(422, [
         "exito" => false,
         "codigo" => "PARAMETROS_INVALIDOS",
-        "mensaje" => "Incluye id_usuario, id_tipo_atencion e inicio válidos dentro de la cadena datos. id_empleado e id_consultorio pueden ser null."
+        "mensaje" => "Incluye id_usuario, id_tipo_atencion e inicio válidos dentro de la cadena datos."
     ]);
 }
 
@@ -60,7 +60,7 @@ try {
         citasApiResponder(403, [
             "exito" => false,
             "codigo" => "PACIENTE_NO_AUTORIZADO",
-            "mensaje" => "No se encontró un perfil de paciente activo para esta cuenta. Inicia sesión con una cuenta de paciente activa."
+            "mensaje" => "No se encontró un perfil de paciente activo para esta cuenta."
         ]);
     }
     $idPaciente = (int) $paciente["id_paciente"];
@@ -79,7 +79,7 @@ try {
         citasApiResponder(404, [
             "exito" => false,
             "codigo" => "MEDICO_NO_DISPONIBLE",
-            "mensaje" => "El médico seleccionado ya no está disponible. Actualiza la lista y elige otro."
+            "mensaje" => "El médico seleccionado ya no está disponible."
         ]);
     }
 
@@ -105,7 +105,7 @@ try {
         citasApiResponder(404, [
             "exito" => false,
             "codigo" => "SERVICIO_NO_DISPONIBLE",
-            "mensaje" => "El médico o tipo de atención seleccionado ya no está disponible. Actualiza la información e inténtalo de nuevo."
+            "mensaje" => "El médico o tipo de atención seleccionado ya no está disponible."
         ]);
     }
 
@@ -116,7 +116,7 @@ try {
         citasApiResponder(422, [
             "exito" => false,
             "codigo" => "ANTICIPACION_MINIMA",
-            "mensaje" => "Las citas deben reservarse para una fecha posterior a hoy. Elige otro día."
+            "mensaje" => "Las citas deben reservarse para una fecha posterior a hoy."
         ]);
     }
 
@@ -133,15 +133,10 @@ try {
          ORDER BY h.id_horario
          FOR UPDATE"
     );
-    if ($idEmpleado === null) {
-        $horarios = [];
-    } else {
-        $consultaHorarios->execute([$idEmpleado, $diaSemana, $fecha, $fecha]);
-        $horarios = $consultaHorarios->fetchAll();
-    }
+    $consultaHorarios->execute([$idEmpleado, $diaSemana, $fecha, $fecha]);
+    $horarios = $consultaHorarios->fetchAll();
 
     $minutoInicio = ((int) substr($hora, 0, 2) * 60) + (int) substr($hora, 3, 2);
-    // Punto 3: Todas las citas internamente se agendan en intervalos uniformes de 30 minutos
     $duracion = 30;
     $horarioElegido = null;
     foreach ($horarios as $horario) {
@@ -176,36 +171,13 @@ try {
         citasApiResponder(409, [
             "exito" => false,
             "codigo" => "HORARIO_NO_DISPONIBLE",
-            "mensaje" => "La fecha, hora o consultorio ya no coinciden con un horario vigente. Elige otro horario.",
-            "accion" => "elegir_otro_horario"
+            "mensaje" => "La fecha, hora o consultorio ya no coinciden con un horario vigente."
         ]);
     }
 
-    if ($horarioElegido === null) {
-        $idConsultorio = $idConsultorioSolicitado;
-    } else {
-        $idConsultorio = $horarioElegido["id_consultorio"] === null
-            ? null
-            : (int) $horarioElegido["id_consultorio"];
-    }
-    if ($idConsultorio !== null) {
-        $bloquearConsultorio = $pdo->prepare(
-            "SELECT id_consultorio
-             FROM consultorio
-             WHERE id_consultorio = ? AND activo = 1
-             FOR UPDATE"
-        );
-        $bloquearConsultorio->execute([$idConsultorio]);
-        if (!$bloquearConsultorio->fetch()) {
-            $pdo->rollBack();
-            citasApiResponder(409, [
-                "exito" => false,
-                "codigo" => "CONSULTORIO_NO_DISPONIBLE",
-                "mensaje" => "El consultorio dejó de estar disponible. Elige otro horario.",
-                "accion" => "elegir_otro_horario"
-            ]);
-        }
-    }
+    $idConsultorio = $horarioElegido === null || $horarioElegido["id_consultorio"] === null
+        ? $idConsultorioSolicitado
+        : (int) $horarioElegido["id_consultorio"];
 
     $fin = $fechaHora->modify("+" . $duracion . " minutes")->format("Y-m-d H:i:s");
     $conflicto = citasApiBuscarConflicto(
@@ -221,8 +193,7 @@ try {
         citasApiResponder(409, [
             "exito" => false,
             "codigo" => $conflicto["codigo"],
-            "mensaje" => $conflicto["mensaje"],
-            "accion" => "elegir_otro_horario"
+            "mensaje" => $conflicto["mensaje"]
         ]);
     }
 
@@ -253,19 +224,16 @@ try {
 
     $consultorioNombre = $horarioElegido["consultorio"] ?? null;
     $lugar = $consultorioNombre === null ? "" : " en " . $consultorioNombre;
+    $mensajeNotif = "Tu cita de " . $servicio["tipo_atencion"]
+        . ($servicio["medico"] ? " con " . $servicio["medico"] : "")
+        . " quedó confirmada para " . $fecha . " a las " . substr($hora, 0, 5) . $lugar . ".";
+
     $notificacion = $pdo->prepare(
         "INSERT INTO notificacion (
             id_usuario, id_cita, tipo, canal, estado_envio, titulo, mensaje
-         ) VALUES (?, ?, 'cita_confirmada', 'interno', 'pendiente', ?, ?)"
+         ) VALUES (?, ?, 'cita_confirmada', 'interno', 'pendiente', 'Cita confirmada', ?)"
     );
-    $notificacion->execute([
-        $idUsuario,
-        $idCita,
-        "Cita confirmada",
-        "Tu cita de " . $servicio["tipo_atencion"]
-            . ($servicio["medico"] ? " con " . $servicio["medico"] : "")
-            . " quedó confirmada para " . $fecha . " a las " . substr($hora, 0, 5) . $lugar . "."
-    ]);
+    $notificacion->execute([$idUsuario, $idCita, $mensajeNotif]);
 
     $auditoria = $pdo->prepare(
         "INSERT INTO auditoria (
@@ -298,16 +266,6 @@ try {
         $pdo->rollBack();
     }
     error_log("Error al reservar cita: " . $e->getMessage());
-
-    $codigoMotor = isset($e->errorInfo[1]) ? (int) $e->errorInfo[1] : 0;
-    if ((string) $e->getCode() === "40001" || $codigoMotor === 1205 || $codigoMotor === 1213) {
-        citasApiResponder(409, [
-            "exito" => false,
-            "codigo" => "AGENDA_ACTUALIZADA",
-            "mensaje" => "La agenda cambió mientras se procesaba la solicitud. Consulta la disponibilidad y elige otro horario."
-        ]);
-    }
-
     citasApiResponder(500, [
         "exito" => false,
         "codigo" => "ERROR_RESERVA",

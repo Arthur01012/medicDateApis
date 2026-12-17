@@ -1,12 +1,7 @@
 <?php
 require_once __DIR__ . "/citas_api.php";
 
-$metodo = $_SERVER["REQUEST_METHOD"] ?? "GET";
-if ($metodo === "POST") {
-    $datos = citasApiLeerEntrada();
-} else {
-    $datos = citasApiLeerDatosQuery();
-}
+$datos = citasApiLeerDatosQuery();
 $idEmpleado = citasApiId($datos["id_empleado"] ?? null);
 $idTipoAtencion = citasApiId($datos["id_tipo_atencion"] ?? null);
 $idUsuario = citasApiId($datos["id_usuario"] ?? null);
@@ -25,18 +20,12 @@ require_once __DIR__ . "/config/conexion.php";
 try {
     $hoy = $pdo->query("SELECT CURDATE()")->fetchColumn();
 
-    // Obtener los días de atención activos del médico (ISO-8601: 1=Lunes ... 7=Domingo)
+    // Obtener los días de atención activos del médico
     $diasAtencion = [];
     if ($idEmpleado !== null) {
         $stDias = $pdo->prepare(
-            "SELECT DISTINCT h.dia_semana
-             FROM horario_atencion h
-             LEFT JOIN consultorio co ON co.id_consultorio = h.id_consultorio
-             WHERE h.id_empleado = ?
-               AND h.activo = 1
-               AND (h.vigencia_hasta IS NULL OR h.vigencia_hasta >= CURDATE())
-               AND (h.id_consultorio IS NULL OR co.activo = 1)
-             ORDER BY h.dia_semana"
+            "SELECT DISTINCT dia_semana FROM horario_atencion
+             WHERE id_empleado = ? AND activo = 1 ORDER BY dia_semana"
         );
         $stDias->execute([$idEmpleado]);
         $diasAtencion = array_map("intval", $stDias->fetchAll(PDO::FETCH_COLUMN));
@@ -51,14 +40,32 @@ try {
         ]);
     }
 
-    if ($idTipoAtencion === null && $idEmpleado !== null) {
-        $stTa = $pdo->prepare(
-            "SELECT ta.id_tipo_atencion FROM tipo_atencion ta
+    // Cargar todos los tipos de atención disponibles para la especialidad de este médico
+    $tiposAtencion = [];
+    if ($idEmpleado !== null) {
+        $stTipos = $pdo->prepare(
+            "SELECT DISTINCT ta.id_tipo_atencion, ta.nombre, ta.duracion_minutos,
+                             ta.costo_base, ta.moneda
+             FROM tipo_atencion ta
              INNER JOIN doctor_especialidad de ON de.id_especialidad = ta.id_especialidad OR ta.id_especialidad IS NULL
-             WHERE de.id_empleado = ? AND ta.activo = 1 ORDER BY ta.id_tipo_atencion LIMIT 1"
+             WHERE de.id_empleado = ? AND ta.activo = 1
+             ORDER BY ta.orden, ta.id_tipo_atencion"
         );
-        $stTa->execute([$idEmpleado]);
-        $idTipoAtencion = $stTa->fetchColumn() ?: 1;
+        $stTipos->execute([$idEmpleado]);
+        $filasTipos = $stTipos->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($filasTipos as $ft) {
+            $tiposAtencion[] = [
+                "id_tipo_atencion" => (int) $ft["id_tipo_atencion"],
+                "nombre" => $ft["nombre"],
+                "duracion_minutos" => (int) $ft["duracion_minutos"],
+                "costo_base" => floatval($ft["costo_base"] ?? 500.00),
+                "moneda" => $ft["moneda"] ?? "MXN"
+            ];
+        }
+    }
+
+    if ($idTipoAtencion === null && !empty($tiposAtencion)) {
+        $idTipoAtencion = $tiposAtencion[0]["id_tipo_atencion"];
     }
     if ($idTipoAtencion === null) {
         $idTipoAtencion = 1;
@@ -66,7 +73,7 @@ try {
 
     $consultaServicio = $pdo->prepare(
         "SELECT ta.id_tipo_atencion, ta.nombre AS tipo_atencion,
-                ta.duracion_minutos,
+                ta.duracion_minutos, ta.costo_base, ta.moneda,
                 CONCAT_WS(' ', p.nombres, p.apellido_paterno, p.apellido_materno) AS medico,
                 e.nombre AS especialidad
          FROM tipo_atencion ta
@@ -79,6 +86,16 @@ try {
     );
     $consultaServicio->execute([$idEmpleado, $idTipoAtencion]);
     $servicio = $consultaServicio->fetch();
+
+    if (empty($tiposAtencion) && $servicio) {
+        $tiposAtencion[] = [
+            "id_tipo_atencion" => (int) $servicio["id_tipo_atencion"],
+            "nombre" => $servicio["tipo_atencion"],
+            "duracion_minutos" => (int) $servicio["duracion_minutos"],
+            "costo_base" => floatval($servicio["costo_base"] ?? 500.00),
+            "moneda" => $servicio["moneda"] ?? "MXN"
+        ];
+    }
 
     $diaSemana = (int) DateTimeImmutable::createFromFormat("!Y-m-d", $fecha)->format("N");
     $consultaHorarios = $pdo->prepare(
@@ -111,32 +128,25 @@ try {
         $idPaciente = $stPac->fetchColumn() ?: null;
     }
 
-    $fechaObj = DateTimeImmutable::createFromFormat("!Y-m-d", $fecha);
-    $inicioDia = $fecha . " 00:00:00";
-    $finDia = $fechaObj->modify("+1 day")->format("Y-m-d") . " 00:00:00";
-
-    // Cargar todas las citas ocupadas que intersectan esta fecha (soporta citas en el día completo)
+    // Cargar todas las citas ocupadas de esta fecha en memoria
     $stCitas = $pdo->prepare(
         "SELECT id_empleado, id_paciente, id_consultorio,
-                DATE_FORMAT(inicio, '%Y-%m-%d %H:%i:%s') AS inicio,
-                DATE_FORMAT(fin, '%Y-%m-%d %H:%i:%s') AS fin
+                inicio AS inicio_cita, fin AS fin_cita
          FROM cita
-         WHERE inicio < ? AND fin > ?
+         WHERE DATE(inicio) = ?
            AND estado IN ('pendiente', 'confirmada', 'en_progreso')"
     );
-    $stCitas->execute([$finDia, $inicioDia]);
+    $stCitas->execute([$fecha]);
     $citasOcupadas = $stCitas->fetchAll(PDO::FETCH_ASSOC);
 
-    // Cargar bloqueos de horario que intersectan esta fecha (soporta bloqueos parciales, de día completo y multidía)
+    // Cargar bloqueos de horario que se traslapen con esta fecha
     $stBloqueos = $pdo->prepare(
-        "SELECT id_empleado, id_consultorio,
-                DATE_FORMAT(inicio, '%Y-%m-%d %H:%i:%s') AS inicio,
-                DATE_FORMAT(fin, '%Y-%m-%d %H:%i:%s') AS fin,
-                motivo
+        "SELECT id_empleado, id_consultorio, motivo,
+                inicio AS inicio_bloqueo, fin AS fin_bloqueo
          FROM bloqueo_horario
          WHERE inicio < ? AND fin > ?"
     );
-    $stBloqueos->execute([$finDia, $inicioDia]);
+    $stBloqueos->execute([$fecha . " 23:59:59", $fecha . " 00:00:00"]);
     $bloqueos = $stBloqueos->fetchAll(PDO::FETCH_ASSOC);
 
     $slots = [];
@@ -166,39 +176,37 @@ try {
                 $bloqueadoPorHorario = false;
                 $motivoBloqueo = null;
 
-                // Verificar conflicto con bloqueos de horario (comparación completa fecha+hora)
+                // Verificar conflicto con bloqueos de horario por fecha y hora completa
                 foreach ($bloqueos as $b) {
-                    $bInicio = $b["inicio"];
-                    $bFin = $b["fin"];
+                    $bInicio = $b["inicio_bloqueo"];
+                    $bFin = $b["fin_bloqueo"];
 
-                    $esMismoEmp = ($idEmpleado !== null && (int) $b["id_empleado"] === (int) $idEmpleado);
-                    $esMismoCons = ($idConsultorio !== null && $b["id_consultorio"] !== null && (int) $b["id_consultorio"] === (int) $idConsultorio);
+                    $esMismoEmp = ($idEmpleado !== null && (int)$b["id_empleado"] === (int)$idEmpleado);
+                    $esMismoCons = ($idConsultorio !== null && $b["id_consultorio"] !== null && (int)$b["id_consultorio"] === (int)$idConsultorio);
 
                     if ($esMismoEmp || $esMismoCons) {
-                        if (strcmp($bInicio, $fin) < 0 && strcmp($bFin, $inicio) > 0) {
+                        if ($bInicio < $fin && $bFin > $inicio) {
                             $disponible = false;
                             $bloqueadoPorHorario = true;
-                            $motivoBloqueo = isset($b["motivo"]) && trim((string) $b["motivo"]) !== ""
-                                ? trim((string) $b["motivo"])
-                                : null;
+                            $motivoBloqueo = !empty($b["motivo"]) ? trim((string)$b["motivo"]) : null;
                             $slotsBloqueados++;
                             break;
                         }
                     }
                 }
 
-                // Verificar conflicto con citas registradas (comparación completa fecha+hora)
+                // Verificar conflicto con citas registradas
                 if ($disponible) {
                     foreach ($citasOcupadas as $c) {
-                        $cInicio = $c["inicio"];
-                        $cFin = $c["fin"];
+                        $cInicio = $c["inicio_cita"];
+                        $cFin = $c["fin_cita"];
 
-                        $esMismoEmp = ($idEmpleado !== null && (int) $c["id_empleado"] === (int) $idEmpleado);
-                        $esMismoPac = ($idPaciente !== null && (int) $c["id_paciente"] === (int) $idPaciente);
-                        $esMismoCons = ($idConsultorio !== null && $c["id_consultorio"] !== null && (int) $c["id_consultorio"] === (int) $idConsultorio);
+                        $esMismoEmp = ($idEmpleado !== null && (int)$c["id_empleado"] === (int)$idEmpleado);
+                        $esMismoPac = ($idPaciente !== null && (int)$c["id_paciente"] === (int)$idPaciente);
+                        $esMismoCons = ($idConsultorio !== null && $c["id_consultorio"] !== null && (int)$c["id_consultorio"] === (int)$idConsultorio);
 
                         if ($esMismoEmp || $esMismoPac || $esMismoCons) {
-                            if (strcmp($cInicio, $fin) < 0 && strcmp($cFin, $inicio) > 0) {
+                            if ($cInicio < $fin && $cFin > $inicio) {
                                 $disponible = false;
                                 break;
                             }
@@ -213,8 +221,7 @@ try {
                     "duracion_minutos" => $duracion,
                     "id_consultorio" => $idConsultorio,
                     "consultorio" => $horario["consultorio"],
-                    "disponible" => (bool) $disponible,
-                    "bloqueado" => (bool) $bloqueadoPorHorario
+                    "disponible" => (bool) $disponible
                 ];
 
                 if (!$disponible) {
@@ -266,8 +273,11 @@ try {
         "medico" => $servicio["medico"] ?? "",
         "tipo_atencion" => $servicio["tipo_atencion"] ?? "",
         "especialidad" => $servicio["especialidad"] ?? "",
+        "costo_base" => floatval($servicio["costo_base"] ?? 500.00),
+        "moneda" => $servicio["moneda"] ?? "MXN",
         "duracion_minutos" => $duracion,
         "dias_atencion" => $diasAtencion,
+        "tipos_atencion" => $tiposAtencion,
         "horarios" => $slots
     ]);
 } catch (PDOException $e) {
